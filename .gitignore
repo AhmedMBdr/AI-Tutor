@@ -1,0 +1,7 @@
+﻿backend/.venv/
+backend/config.local.json
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+.pytest_cache/
