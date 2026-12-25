@@ -171,7 +171,7 @@ def generate_validated_turn(
     c = client if client is not None else httpx.Client(timeout=timeout_s)
     t0 = time.perf_counter()
     last_errors: list[str] = []
-    last_think_leak = False
+    any_think_leak = False
     last_used_repair = False
 
     try:
@@ -193,22 +193,27 @@ def generate_validated_turn(
 
             val = parse_and_validate_turn(content, reasoning)
             last_errors = val.errors
-            last_think_leak = val.had_think_leak
+            any_think_leak = any_think_leak or val.had_think_leak
             last_used_repair = val.used_repair
 
             if val.turn is not None and not val.errors:
                 elapsed_s = time.perf_counter() - t0
+                errors = (
+                    ["Thinking leak detected on an earlier attempt"]
+                    if any_think_leak
+                    else []
+                )
                 return {
                     "topic": topic_id,
                     "mode": mode,
                     "attempts": attempt,
                     "beats": len(val.turn.beats),
                     "actions": sum(len(b.actions) for b in val.turn.beats),
-                    "think_leak": val.had_think_leak,
+                    "think_leak": any_think_leak,
                     "used_repair": val.used_repair,
                     "latency_s": round(elapsed_s, 3),
-                    "passed": True,
-                    "errors": [],
+                    "passed": not any_think_leak,
+                    "errors": errors,
                 }
 
             if attempt <= max_retries:
@@ -230,7 +235,7 @@ def generate_validated_turn(
             "attempts": max_retries + 1,
             "beats": 0,
             "actions": 0,
-            "think_leak": last_think_leak,
+            "think_leak": any_think_leak,
             "used_repair": last_used_repair,
             "latency_s": round(elapsed_s, 3),
             "passed": False,

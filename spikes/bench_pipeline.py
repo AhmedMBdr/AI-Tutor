@@ -292,6 +292,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: Piper voice model not found at {piper_path}", file=sys.stderr)
         return 2
 
+    explicit_wav: Path | None = Path(args.wav) if args.wav else None
+    if explicit_wav is not None and not explicit_wav.is_file():
+        print(f"ERROR: Input WAV file not found at {explicit_wav}", file=sys.stderr)
+        return 2
+
     from faster_whisper import WhisperModel
     from piper_tts.voice import PiperVoice
 
@@ -305,12 +310,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     cold_load_s = time.perf_counter() - t_load
 
-    wav_path = (
-        Path(args.wav)
-        if args.wav
-        else Path(tempfile.gettempdir()) / "local_ai_tutor_phase0_sample.wav"
-    )
-    wav_path, wav_duration_s = ensure_sample_wav(voice, wav_path)
+    if explicit_wav is not None:
+        wav_path = explicit_wav
+        with wave.open(str(wav_path), "rb") as wf:
+            wav_duration_s = wf.getnframes() / float(wf.getframerate())
+    else:
+        default_wav = Path(tempfile.gettempdir()) / "local_ai_tutor_phase0_sample.wav"
+        wav_path, wav_duration_s = ensure_sample_wav(voice, default_wav)
 
     vram_samples: list[int] = [query_vram_mib().used_mib]
 

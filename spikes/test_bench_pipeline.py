@@ -23,6 +23,7 @@ from spikes.bench_pipeline import (
     evaluate_benchmark,
     extract_first_sentence,
     load_wav_as_16k_float32,
+    main as bench_main,
 )
 
 
@@ -129,4 +130,24 @@ class TestLlamaClientAndBenchmark(unittest.TestCase):
             self.assertEqual(audio.ndim, 1)
             self.assertEqual(len(audio), 16000)
             self.assertLessEqual(float(np.max(np.abs(audio))), 1.0)
+
+    def test_main_fails_fast_when_explicit_wav_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "small.en").mkdir()
+            (root / "small.en" / "model.bin").write_bytes(b"fake")
+            fake_voice = root / "voice.onnx"
+            fake_voice.write_bytes(b"fake")
+            missing_wav = root / "does_not_exist" / "input.wav"
+
+            with patch("spikes.bench_pipeline.check_llama_server", return_value=["qwen3.5-4b"]):
+                rc = bench_main([
+                    "--llama-url", "http://127.0.0.1:8081",
+                    "--stt-cache-root", str(root),
+                    "--piper-voice", str(fake_voice),
+                    "--wav", str(missing_wav),
+                ])
+            self.assertEqual(rc, 2)
+            self.assertFalse(missing_wav.exists())
+
 

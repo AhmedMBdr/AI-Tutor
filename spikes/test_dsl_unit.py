@@ -75,6 +75,34 @@ class TestDslSchemaAndRunner(unittest.TestCase):
         errs2 = validate_scene_references(TutorTurn.model_validate(bad2))
         self.assertTrue(any("close_branch" in e for e in errs2))
 
+        # Duplicate node ID must fail
+        dup = json.loads(json.dumps(VALID_TURN))
+        dup["beats"][0]["actions"].append({"type": "add_node", "id": "va", "kind": "box", "label": "Dup"})
+        self.assertTrue(any("duplicate" in e.lower() for e in validate_scene_references(TutorTurn.model_validate(dup))))
+
+        # Dangling connect from_id / to_id must fail
+        bad_conn = json.loads(json.dumps(VALID_TURN))
+        bad_conn["beats"][0]["actions"].append({"type": "connect", "from_id": "missing_a", "to_id": "missing_b"})
+        conn_errs = validate_scene_references(TutorTurn.model_validate(bad_conn))
+        self.assertTrue(any("missing_a" in e for e in conn_errs))
+        self.assertTrue(any("missing_b" in e for e in conn_errs))
+
+        # Branch isolation: main-canvas ID unavailable inside branch; branch-only ID unavailable after close_branch
+        branch_leak = json.loads(json.dumps(VALID_TURN))
+        branch_leak["beats"][1]["actions"].insert(1, {"type": "highlight", "ids": ["va"], "style": "focus"})
+        branch_leak["beats"][1]["actions"].insert(4, {"type": "highlight", "ids": ["tlb"], "style": "focus"})
+        branch_errs = validate_scene_references(TutorTurn.model_validate(branch_leak))
+        self.assertTrue(any("va" in e for e in branch_errs))
+        self.assertTrue(any("tlb" in e for e in branch_errs))
+
+        # add_table row-width mismatch and out-of-bounds highlight_cells must fail
+        bad_tbl = json.loads(json.dumps(VALID_TURN))
+        bad_tbl["beats"][0]["actions"][1]["rows"] = [["0"]]
+        bad_tbl["beats"][0]["actions"][1]["highlight_cells"] = [[5, 0]]
+        tbl_errs = validate_scene_references(TutorTurn.model_validate(bad_tbl))
+        self.assertTrue(any("cols" in e for e in tbl_errs))
+        self.assertTrue(any("out of bounds" in e for e in tbl_errs))
+
     def test_parse_turn_flags_think_leak_as_error(self):
         leaked = f"<think>plan</think>\n{json.dumps(VALID_TURN)}"
         res = parse_and_validate_turn(leaked)
@@ -115,3 +143,29 @@ class TestDslSchemaAndRunner(unittest.TestCase):
         self.assertTrue(report["json_object_schema"]["ok"])
         self.assertEqual(len(CS_PROMPTS), 3)
         self.assertLess(len(DSL_SYSTEM_PROMPT.split()), 320)
+
+    def test_retry_does_not_mask_attempt_one_think_leak(self):
+        calls = 0
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return httpx.Response(
+                    200,
+                    json={"choices": [{"message": {"content": f"<think>secret</think>{json.dumps(VALID_TURN)}"}}]},
+                )
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(VALID_TURN)}}]})
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as c:
+            out = generate_validated_turn(
+                "http://127.0.0.1:8081",
+                "os_paging",
+                "Explain paging",
+                "json_schema",
+                client=c,
+                max_retries=1,
+            )
+        self.assertTrue(out["think_leak"])
+        self.assertFalse(out["passed"])
+
