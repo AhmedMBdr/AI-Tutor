@@ -415,14 +415,19 @@ class SessionOrchestrator:
         self,
         user_text: str,
         pointed_element: PointedContext | None = None,
+        *,
+        source: Literal["text", "voice"] = "text",
     ) -> PreparedTurnContext:
+        in_quiz = self.mode == "quiz"
         trigger = classify_user_utterance(
             user_text,
             in_branch=bool(self.branch_stack),
+            in_quiz=in_quiz,
             pointed_element=pointed_element,
         )
         self._log_event(
             "interruption",
+            source=source,
             trigger=trigger,
             in_branch=bool(self.branch_stack),
             pointed_id=pointed_element.semantic_id if pointed_element else None,

@@ -8,13 +8,15 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from app.vault.models import ObjectiveSummary
 
 SessionLanguage = Literal["en", "ar-EG"]
-SessionMode = Literal["idle", "main", "branch", "objective_complete", "ended"]
+SessionMode = Literal["idle", "main", "branch", "quiz", "objective_complete", "ended"]
 InterruptionTrigger = Literal[
     "return_from_branch",
     "redraw_simpler",
     "branch_request",
     "confusion",
     "general_question",
+    "quiz_hint",
+    "quiz_finish",
 ]
 HandoffReason = Literal[
     "context_budget_75pct",

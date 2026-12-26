@@ -46,6 +46,24 @@ _CONFUSION_RE = re.compile(
     re.IGNORECASE,
 )
 
+_QUIZ_FINISH_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\b(?:not|never|haven['’]?t|hasn['’]?t|ain['’]?t|don['’]?t|do\s+not)\b.*?\b(?:finished|done|ready|submit)\b"
+    r"|(?:مش|ما|لم|لا|لسه)(?:\s+(?:مش|ما))?\s*(?:خلصت(?:ش)?|انتهيت(?:ش)?|جاهز|سلم|تسلم)"
+    r"|(?:خلصتش|انتهيتش|مسلمتش)"
+    r")",
+    re.IGNORECASE,
+)
+
+_QUIZ_FINISH_RE = re.compile(
+    r"(?:"
+    r"\b(?:i['’]?m\s+finished|i\s+am\s+finished|i['’]?m\s+done|i\s+am\s+done|"
+    r"finished\s+drawing|done\s+drawing|submit(?:\s+(?:my\s+)?(?:quiz|drawing))?)\b"
+    r"|(?:^|[\s،,!.?؟])(?:خلصت|انتهيت|جاهز|سلم)(?=$|[\s،,!.?؟])"
+    r")",
+    re.IGNORECASE,
+)
+
 
 def build_live_system_prompt(language: SessionLanguage) -> str:
     if language == "ar-EG":
@@ -62,9 +80,14 @@ def classify_user_utterance(
     text: str,
     *,
     in_branch: bool = False,
+    in_quiz: bool = False,
     pointed_element: PointedContext | None = None,
 ) -> InterruptionTrigger:
     cleaned = text.strip()
+    if in_quiz:
+        if _QUIZ_FINISH_RE.search(cleaned) and not _QUIZ_FINISH_NEGATION_RE.search(cleaned):
+            return "quiz_finish"
+        return "quiz_hint"
     if _REDRAW_SIMPLER_RE.search(cleaned):
         return "redraw_simpler"
     if _BRANCH_REQUEST_RE.search(cleaned):
@@ -124,7 +147,15 @@ def build_turn_instruction(
         return "\n".join(lines)
 
     lines.append(f'Student said: "{user_text.strip()}"')
-    if trigger == "redraw_simpler":
+    if trigger == "quiz_hint":
+        lines.append(
+            "Give one short Socratic hint nudging the student toward the next step without revealing the full answer."
+        )
+    elif trigger == "quiz_finish":
+        lines.append(
+            "Acknowledge that the student is ready to submit their quiz drawing."
+        )
+    elif trigger == "redraw_simpler":
         lines.append(
             "Use replace_simplified to redraw the current diagram more simply with fewer nodes."
         )
