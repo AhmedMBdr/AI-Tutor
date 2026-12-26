@@ -1,0 +1,35 @@
+:root {
+  --bg-app: #0F1117;
+  --bg-surface: #161B22;
+  --bg-elevated: #1F2631;
+  --bg-canvas: #12151C;
+  --border-subtle: #2A313D;
+  --text-primary: #E6EDF3;
+  --text-secondary: #9BA3B0;
+  --accent-main: #4F8CFF;
+  --accent-branch: #F59E0B;
+  --accent-quiz: #A855F7;
+  --state-listening: #22C55E;
+  --state-speaking: #38BDF8;
+  --state-warn: #EF4444;
+
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-arabic: 'Cairo', 'IBM Plex Sans Arabic', 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', monospace;
+}
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+}
+
+.rtl-text, :lang(ar) {
+  direction: rtl;
+  font-family: var(--font-arabic);
+}

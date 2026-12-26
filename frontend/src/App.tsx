@@ -1,0 +1,226 @@
+import { useCallback, useEffect, useRef } from "react";
+import { RefreshCw } from "lucide-react";
+import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import { useSystemStore } from "./state/systemStore";
+import {
+  ExcalidrawBoard,
+  applySemanticElements,
+  type SemanticElementSkeleton,
+} from "./whiteboard/ExcalidrawBoard";
+
+let testDrawCount = 0;
+
+function createSampleBox(): SemanticElementSkeleton {
+  const idx = testDrawCount++;
+  const semanticId = `sample_node_${idx}`;
+  return {
+    type: "rectangle",
+    id: semanticId,
+    x: 80 + (idx % 4) * 240,
+    y: 80 + Math.floor(idx / 4) * 120,
+    width: 200,
+    height: 80,
+    strokeColor: "#4F8CFF",
+    backgroundColor: "#1F2631",
+    fillStyle: "solid",
+    label: { text: `Test Node ${idx + 1}` },
+    customData: {
+      semanticId,
+      label: `Test Node ${idx + 1}`,
+      kind: "box",
+    },
+  };
+}
+
+export default function App() {
+  const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const health = useSystemStore((s) => s.health);
+  const loading = useSystemStore((s) => s.loading);
+  const refreshHealth = useSystemStore((s) => s.refreshHealth);
+
+  useEffect(() => {
+    void refreshHealth();
+  }, [refreshHealth]);
+
+  const handleApiReady = useCallback((api: ExcalidrawImperativeAPI) => {
+    apiRef.current = api;
+  }, []);
+
+  const handleTestDraw = useCallback(() => {
+    if (!apiRef.current) {
+      return;
+    }
+    applySemanticElements(apiRef.current, [createSampleBox()]);
+  }, []);
+
+  const isOnline = health?.backend_status === "ok";
+  const llamaReady = health?.llama_server.status === "ok";
+  const sttEnReady = health?.stt?.en?.status === "ready";
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100vh",
+        width: "100vw",
+        overflow: "hidden",
+        backgroundColor: "var(--bg-app)",
+        color: "var(--text-primary)",
+      }}
+    >
+      <header
+        style={{
+          height: "48px",
+          flexShrink: 0,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          padding: "0 16px",
+          backgroundColor: "var(--bg-app)",
+          borderBottom: "1px solid var(--border-subtle)",
+          gap: "12px",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+          <h1
+            style={{
+              margin: 0,
+              fontSize: "16px",
+              fontWeight: 600,
+              letterSpacing: "-0.01em",
+              color: "var(--text-primary)",
+            }}
+          >
+            Local AI CS Tutor
+          </h1>
+          <span
+            style={{
+              fontSize: "11px",
+              fontWeight: 600,
+              padding: "2px 8px",
+              borderRadius: "999px",
+              backgroundColor: "var(--bg-elevated)",
+              border: "1px solid var(--border-subtle)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            EN
+          </span>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <button
+            type="button"
+            onClick={handleTestDraw}
+            style={{
+              height: "28px",
+              padding: "0 10px",
+              borderRadius: "6px",
+              border: "1px solid var(--border-subtle)",
+              backgroundColor: "var(--bg-surface)",
+              color: "var(--text-primary)",
+              fontSize: "12px",
+              fontWeight: 500,
+              cursor: "pointer",
+            }}
+          >
+            Test Draw
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void refreshHealth()}
+            disabled={loading}
+            aria-label="Refresh health"
+            title="Refresh health"
+            style={{
+              height: "28px",
+              width: "28px",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: "6px",
+              border: "1px solid var(--border-subtle)",
+              backgroundColor: "var(--bg-surface)",
+              color: "var(--text-secondary)",
+              cursor: loading ? "wait" : "pointer",
+            }}
+          >
+            <RefreshCw size={14} />
+          </button>
+
+          <span
+            style={{
+              fontSize: "11px",
+              padding: "3px 8px",
+              borderRadius: "999px",
+              backgroundColor: "var(--bg-surface)",
+              border: "1px solid var(--border-subtle)",
+              color: "var(--text-secondary)",
+              fontFamily: "var(--font-mono)",
+            }}
+          >
+            llama-server: {llamaReady ? "ready" : "offline"}
+          </span>
+
+          <span
+            style={{
+              fontSize: "11px",
+              padding: "3px 8px",
+              borderRadius: "999px",
+              backgroundColor: "var(--bg-surface)",
+              border: "1px solid var(--border-subtle)",
+              color: sttEnReady ? "var(--text-secondary)" : "var(--accent-branch)",
+              fontFamily: "var(--font-mono)",
+            }}
+          >
+            STT: small.en
+          </span>
+
+          <div
+            data-testid="health-pill"
+            data-status={isOnline ? "online" : "offline"}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              height: "28px",
+              padding: "0 10px",
+              borderRadius: "999px",
+              backgroundColor: "var(--bg-surface)",
+              border: "1px solid var(--border-subtle)",
+              fontSize: "12px",
+              fontWeight: 500,
+              color: "var(--text-primary)",
+            }}
+          >
+            <span
+              aria-hidden="true"
+              style={{
+                width: "8px",
+                height: "8px",
+                borderRadius: "999px",
+                backgroundColor: isOnline
+                  ? "var(--state-listening)"
+                  : "var(--state-warn)",
+              }}
+            />
+            {isOnline ? "Backend Online" : "Backend Offline"}
+          </div>
+        </div>
+      </header>
+
+      <main
+        style={{
+          flex: 1,
+          minHeight: 0,
+          position: "relative",
+          backgroundColor: "var(--bg-canvas)",
+        }}
+      >
+        <ExcalidrawBoard onApiReady={handleApiReady} />
+      </main>
+    </div>
+  );
+}
