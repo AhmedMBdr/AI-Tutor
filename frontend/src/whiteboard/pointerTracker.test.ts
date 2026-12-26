@@ -1,5 +1,35 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
+
+vi.mock("@excalidraw/excalidraw", () => ({
+  convertToExcalidrawElements: vi.fn(
+    (skeletons: Array<Record<string, unknown>> | null) => {
+      const out: ExcalidrawElement[] = [];
+      for (const s of skeletons ?? []) {
+        const id = typeof s.id === "string" ? s.id : `gen_${out.length}`;
+        const container = {
+          ...s,
+          id,
+          isDeleted: false,
+        } as unknown as ExcalidrawElement;
+        out.push(container);
+        const label = s.label as { text?: string } | undefined;
+        if (label && typeof label.text === "string") {
+          out.push({
+            id: `${id}_text`,
+            type: "text",
+            containerId: id,
+            text: label.text,
+            isDeleted: false,
+          } as unknown as ExcalidrawElement);
+        }
+      }
+      return out;
+    },
+  ),
+}));
+
+import { WhiteboardLayoutEngine } from "./layoutEngine";
 import {
   estimateBoardTokens,
   getSelectedSemanticElement,
@@ -281,5 +311,28 @@ describe("pointerTracker", () => {
     const largeSummary = getVisibleBoardSummary(largeBoard, { pointed });
     expect(estimateBoardTokens(largeSummary)).toBeLessThan(300);
     expect(largeSummary).toContain('Pointing at: "5" (pt_r0_c1)');
+  });
+
+  it("summarizes real WhiteboardLayoutEngine add_table output with Headers, actual cell values, and accurate data row count", async () => {
+    const engine = new WhiteboardLayoutEngine();
+    const result = await engine.applyActions([
+      {
+        type: "add_table",
+        id: "pt",
+        headers: ["VPN", "Frame", "Valid"],
+        rows: [
+          ["0", "5", "1"],
+          ["1", "9", "1"],
+        ],
+      },
+    ]);
+
+    const summary = getVisibleBoardSummary(result.elements);
+    expect(summary).not.toContain("Row 0");
+    expect(summary).toContain("Table pt (2 rows):");
+    expect(summary).toContain("Headers [VPN|Frame|Valid]");
+    expect(summary).toContain("Row 1 [0|5|1]");
+    expect(summary).toContain("Row 2 [1|9|1]");
+    expect(estimateBoardTokens(summary)).toBeLessThan(300);
   });
 });

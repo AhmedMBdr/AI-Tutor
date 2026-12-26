@@ -97,6 +97,8 @@ describe("renderEquation", () => {
       expect(svg).toContain("<path");
       expect(svg).toContain(SVG_EQUATION_DIRECT_COLORS.fill);
       expect(svg).toContain(SVG_EQUATION_DIRECT_COLORS.stroke);
+      expect(svg).toContain(SVG_EQUATION_DIRECT_COLORS.glyph);
+      expect(svg).toContain(SVG_EQUATION_DIRECT_COLORS.label);
     }
   });
 
@@ -172,10 +174,10 @@ describe("themePalette", () => {
     });
 
     expect(SVG_EQUATION_DIRECT_COLORS).toMatchObject({
-      fill: "#1E1B2E",
-      stroke: "#C084FC",
-      glyph: "#E6EDF3",
-      label: "#C4B5FD",
+      fill: "#EDEAFB",
+      stroke: "#8E47D2",
+      glyph: "#050B1C",
+      label: "#4B2B82",
     });
   });
 });

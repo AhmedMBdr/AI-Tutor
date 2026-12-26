@@ -343,6 +343,7 @@ describe("sceneSerializer", () => {
 describe("Phase 3 Sandbox UI in App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    excalidrawExportsState.enablePrimary = true;
     mockGetSceneElements.mockReturnValue([]);
     mockGetFiles.mockReturnValue({});
     useSystemStore.setState({ health: null, loading: false, error: null });

@@ -99,6 +99,17 @@ export function ExcalidrawBoard({
         appState?.selectedElementIds,
       );
       selectedRef.current = selected;
+      if (
+        hoveredRef.current &&
+        !elements.some(
+          (el) =>
+            !el.isDeleted &&
+            (el.customData as { semanticId?: unknown } | undefined)
+              ?.semanticId === hoveredRef.current?.semanticId,
+        )
+      ) {
+        hoveredRef.current = null;
+      }
       publishPointed(selected ?? hoveredRef.current);
     },
     [publishPointed],

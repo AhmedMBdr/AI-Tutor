@@ -184,7 +184,26 @@ export function getVisibleBoardSummary(
 
   // Deduplicate bound text elements sharing a semanticId with their container.
   const active = elements.filter((el) => el && !el.isDeleted);
-  const bySemanticId = new Map<string, SemanticCustomData>();
+  const boundTextByContainer = new Map<string, string>();
+  for (const el of active) {
+    if (
+      el.type === "text" &&
+      "containerId" in el &&
+      typeof el.containerId === "string" &&
+      "text" in el &&
+      typeof el.text === "string"
+    ) {
+      const trimmed = el.text.trim();
+      if (trimmed) {
+        boundTextByContainer.set(el.containerId, trimmed);
+      }
+    }
+  }
+
+  const bySemanticId = new Map<
+    string,
+    { semantic: SemanticCustomData; elementId: string }
+  >();
 
   for (const el of active) {
     if ("containerId" in el && el.containerId) {
@@ -192,13 +211,13 @@ export function getVisibleBoardSummary(
     }
     const semantic = getSemanticData(el);
     if (semantic && !bySemanticId.has(semantic.semanticId)) {
-      bySemanticId.set(semantic.semanticId, semantic);
+      bySemanticId.set(semantic.semanticId, { semantic, elementId: el.id });
     }
   }
   for (const el of active) {
     const semantic = getSemanticData(el);
     if (semantic && !bySemanticId.has(semantic.semanticId)) {
-      bySemanticId.set(semantic.semanticId, semantic);
+      bySemanticId.set(semantic.semanticId, { semantic, elementId: el.id });
     }
   }
 
@@ -207,7 +226,7 @@ export function getVisibleBoardSummary(
   const notes: string[] = [];
   const tables = new Map<string, Map<number, Map<number, string>>>();
 
-  for (const semantic of bySemanticId.values()) {
+  for (const { semantic, elementId } of bySemanticId.values()) {
     if (semantic.kind === "table_cell" && semantic.tableId) {
       let rowMap = tables.get(semantic.tableId);
       if (!rowMap) {
@@ -221,7 +240,8 @@ export function getVisibleBoardSummary(
         colMap = new Map<number, string>();
         rowMap.set(rIdx, colMap);
       }
-      colMap.set(cIdx, compactText(semantic.label, 24));
+      const cellText = boundTextByContainer.get(elementId) ?? semantic.label;
+      colMap.set(cIdx, compactText(cellText, 24));
     } else if (semantic.kind === "connector") {
       edges.push(compactText(semantic.label, 32));
     } else if (semantic.kind === "annotation" || semantic.kind === "note") {
@@ -240,15 +260,29 @@ export function getVisibleBoardSummary(
   if (tables.size > 0) {
     const tableSummaries: string[] = [];
     for (const [tableId, rowMap] of tables.entries()) {
-      const sortedRows = Array.from(rowMap.entries()).sort((a, b) => a[0] - b[0]);
-      const rowTexts = sortedRows.slice(0, 4).map(([rIdx, colMap]) => {
+      const headerCols = rowMap.get(-1);
+      const dataRows = Array.from(rowMap.entries())
+        .filter(([rIdx]) => rIdx >= 0)
+        .sort((a, b) => a[0] - b[0]);
+
+      const parts: string[] = [];
+      if (headerCols) {
+        const headers = Array.from(headerCols.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([, val]) => val);
+        parts.push(`Headers [${headers.join("|")}]`);
+      }
+
+      const rowTexts = dataRows.slice(0, 4).map(([rIdx, colMap]) => {
         const cols = Array.from(colMap.entries())
           .sort((a, b) => a[0] - b[0])
           .map(([, val]) => val);
         return `Row ${rIdx + 1} [${cols.join("|")}]`;
       });
+      parts.push(...rowTexts);
+
       tableSummaries.push(
-        `Table ${tableId} (${sortedRows.length} rows): ${rowTexts.join(", ")}`,
+        `Table ${tableId} (${dataRows.length} rows): ${parts.join(", ")}`,
       );
     }
     sectionLines.push(`Tables: ${tableSummaries.join("; ")}`);

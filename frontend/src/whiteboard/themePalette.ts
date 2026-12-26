@@ -115,14 +115,16 @@ export const DARK_MODE_LOGICAL_PALETTE: Record<
 };
 
 /**
- * Direct dark-mode hexes for embedded MathJax SVG image cards
- * (Excalidraw pre-inverts image elements, so direct dark colors render verbatim).
+ * Pre-inverted logical hexes for embedded MathJax SVG image cards.
+ * Excalidraw 0.18.1 applies its dark-mode `invert(93%) hue-rotate(180deg)`
+ * filter to `image/svg+xml` elements identically to vector shapes,
+ * matching Reference A's `equation` palette.
  */
 export const SVG_EQUATION_DIRECT_COLORS = {
-  fill: "#1E1B2E",
-  stroke: "#C084FC",
-  glyph: "#E6EDF3",
-  label: "#C4B5FD",
+  fill: "#EDEAFB",
+  stroke: "#8E47D2",
+  glyph: "#050B1C",
+  label: "#4B2B82",
 } as const;
 
 export function getNodeStyle(kind: NodeKind): ShapeStyleTokens {

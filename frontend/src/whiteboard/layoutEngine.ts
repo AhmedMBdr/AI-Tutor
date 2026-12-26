@@ -980,8 +980,6 @@ export class WhiteboardLayoutEngine {
       strokeColor: style.strokeColor,
       strokeWidth: 2,
       roughness: 1,
-      start: { id: fromNode.primaryElementId },
-      end: { id: toNode.primaryElementId },
       ...(action.label?.trim()
         ? {
             label: {
@@ -1131,8 +1129,6 @@ export class WhiteboardLayoutEngine {
       strokeStyle: "dashed",
       strokeWidth: 1.5,
       roughness: 1,
-      start: { id: annId },
-      end: { id: targetNode.primaryElementId },
       customData: {
         semanticId: arrowId,
         label: action.text,
