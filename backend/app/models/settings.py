@@ -46,6 +46,7 @@ class AppSettings(BaseModel):
     llama_ctx_size: int = Field(default=6144, ge=2048, le=8192)
     llama_gpu_layers: int = Field(default=99, ge=0, le=999)
     stt_cache_root: str = r"D:\ai-cache"
+    docling_cache_dir: str = r"D:\ai-cache\docling"
     piper_voices_dir: str = r"D:\ai-cache\piper-voices"
     providers: ProviderSettings = Field(default_factory=ProviderSettings)
 
