@@ -919,8 +919,16 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       },
 
       replayLastBeat: async () => {
-        if (!audioPlayer.hasReplayableBeat()) {
+        if (
+          !audioPlayer.hasReplayableBeat() ||
+          get().activeTurnId !== null ||
+          draining
+        ) {
           return;
+        }
+        if (get().isPaused) {
+          audioPlayer.resume();
+          set({ isPaused: false });
         }
         set({ status: "speaking" });
         const result = await audioPlayer.replayLastBeat();

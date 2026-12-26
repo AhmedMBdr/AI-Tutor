@@ -761,4 +761,181 @@ describe("sessionStore", () => {
     useStore.getState().clearLastError();
     expect(useStore.getState().lastError).toBeNull();
   });
+
+  it("replayLastBeat() unpauses and completes cleanly when paused (does not hang)", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: MockWebSocket[] = [];
+      const engine = new WhiteboardLayoutEngine();
+      const realAudioPlayer = new TutorAudioPlayer({ muted: true });
+
+      const useStore = createSessionStore({
+        engine,
+        audioPlayer: realAudioPlayer,
+        createWebSocket: (url) => {
+          const ws = new MockWebSocket(url);
+          sockets.push(ws);
+          return ws;
+        },
+        api: {
+          createSession: vi.fn(async () => makeSnapshot()),
+          resumeSession: vi.fn(),
+          listSessionHandoffs: vi.fn(async () => []),
+          fetchSession: vi.fn(async () => makeSnapshot()),
+          buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+          saveBoard: vi.fn(),
+        },
+      });
+
+      await useStore.getState().startNewSession("os-paging", "en");
+      const ws = sockets[0]!;
+      ws.triggerOpen();
+      ws.receive({ type: "SESSION_STATE", snapshot: makeSnapshot() });
+
+      ws.receive({ type: "TURN_STARTED", turn_id: "t1" });
+      ws.receive({
+        type: "BEAT_ACTIONS",
+        turn_id: "t1",
+        beat_id: "b1",
+        beat: {
+          beat_id: "b1",
+          speech_text: "Short cached beat.",
+          pause_ms: 0,
+          actions: [{ type: "add_node", id: "n1", kind: "box", label: "Cache" }],
+        },
+      });
+      ws.receive({ type: "BEAT_DONE", turn_id: "t1", beat_id: "b1" });
+      ws.receive({
+        type: "TURN_DONE",
+        turn_id: "t1",
+        committed_beat_count: 1,
+        objective_complete: true,
+      });
+
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(useStore.getState().hasReplayableBeat).toBe(true);
+      expect(useStore.getState().activeTurnId).toBeNull();
+
+      // Pause, then trigger replayLastBeat -> must unpause and finish without hanging.
+      useStore.getState().togglePause();
+      expect(useStore.getState().isPaused).toBe(true);
+
+      let settled = false;
+      const replayPromise = useStore
+        .getState()
+        .replayLastBeat()
+        .then(() => {
+          settled = true;
+        });
+
+      expect(useStore.getState().isPaused).toBe(false);
+      await vi.advanceTimersByTimeAsync(2000);
+      await replayPromise;
+
+      expect(settled).toBe(true);
+      expect(useStore.getState().status).toBe("idle");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("replayLastBeat() is guarded during an active live turn so workQueue never wedges", async () => {
+    const sockets: MockWebSocket[] = [];
+    const board = createMockBoardApi();
+    const engine = new WhiteboardLayoutEngine();
+
+    const playResolvers: Array<(res: PlayBeatResult) => void> = [];
+    const audioPlayer = {
+      enqueueChunk: vi.fn(),
+      markBeatAudioComplete: vi.fn(),
+      playBeatSpeech: vi.fn(() => {
+        const d = createDeferred<PlayBeatResult>();
+        playResolvers.push(d.resolve);
+        return d.promise;
+      }),
+      replayLastBeat: vi.fn(async () => {
+        audioPlayer.stopAll();
+        return { aborted: false, usedFallback: false };
+      }),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      stopAll: vi.fn(() => {
+        while (playResolvers.length > 0) {
+          playResolvers.shift()?.({ aborted: true, usedFallback: false });
+        }
+      }),
+      setPlaybackRate: vi.fn(),
+      getPlaybackRate: vi.fn(() => 1 as const),
+      setMuted: vi.fn(),
+      isMuted: vi.fn(() => false),
+      hasReplayableBeat: vi.fn(() => true),
+    } as unknown as TutorAudioPlayer;
+
+    const useStore = createSessionStore({
+      engine,
+      audioPlayer,
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot()),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot()),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoardApi(board.api);
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+    ws.receive({ type: "SESSION_STATE", snapshot: makeSnapshot() });
+
+    ws.receive({ type: "TURN_STARTED", turn_id: "t1" });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b1",
+      beat: {
+        beat_id: "b1",
+        speech_text: "Beat 1 active",
+        actions: [{ type: "add_node", id: "n1", kind: "box", label: "Beat 1" }],
+      },
+    });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b2",
+      beat: {
+        beat_id: "b2",
+        speech_text: "Beat 2 queued",
+        actions: [{ type: "add_node", id: "n2", kind: "box", label: "Beat 2" }],
+      },
+    });
+    ws.receive({
+      type: "TURN_DONE",
+      turn_id: "t1",
+      committed_beat_count: 2,
+      objective_complete: false,
+    });
+    await flushAsync();
+
+    // Trigger replay while t1 is active -> must be ignored without aborting b1 or wedging b2.
+    await useStore.getState().replayLastBeat();
+    expect(audioPlayer.replayLastBeat).not.toHaveBeenCalled();
+
+    // Finish b1 -> b2 must draw and play cleanly, then auto-send NEXT_BEAT.
+    playResolvers.shift()?.({ aborted: false, usedFallback: false });
+    await flushAsync();
+    expect(engine.getNodes().map((n) => n.semanticId)).toEqual(["n1", "n2"]);
+
+    playResolvers.shift()?.({ aborted: false, usedFallback: false });
+    await flushAsync();
+    expect(useStore.getState().activeTurnId).toBeNull();
+    expect(ws.sent.filter((m) => m.type === "NEXT_BEAT")).toHaveLength(1);
+  });
 });
