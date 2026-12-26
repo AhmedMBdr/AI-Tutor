@@ -391,4 +391,171 @@ describe("VadController", () => {
     expect(pttCb.onBargeInStart).not.toHaveBeenCalled();
     expect(pttCb.onCaptureCancelled).toHaveBeenCalledWith("too_short");
   });
+
+  it("destroy_during_pending_createMicVad_does_not_reacquire_mic_or_emit_post_destroy_error", async () => {
+    // Sub-case A: pending createMicVad invokes options.getStream() after destroy() begins.
+    const { stream: streamA, stopTrackA, stopTrackB } = createFakeStream();
+    const getUserMediaA = vi.fn(async () => streamA);
+    const cbA = createCallbacks();
+
+    let capturedOptionsA: Partial<RealTimeVADOptions> | null = null;
+    let triggerLateGetStream!: () => void;
+    const createMicVadA = vi.fn(
+      (options: Partial<RealTimeVADOptions>) =>
+        new Promise<MicVadLike>((resolve, reject) => {
+          capturedOptionsA = options;
+          triggerLateGetStream = () => {
+            options
+              .getStream!()
+              .then(() => {
+                resolve(createFakeMicVadHarness().micVad);
+              })
+              .catch(reject);
+          };
+        }),
+    );
+
+    const controllerA = new VadController(cbA.callbacks, {
+      getUserMedia: getUserMediaA,
+      createMicVad: createMicVadA,
+    });
+
+    const startPromiseA = controllerA.startAutoVad();
+    await vi.waitFor(() => {
+      expect(capturedOptionsA).not.toBeNull();
+    });
+    expect(getUserMediaA).toHaveBeenCalledTimes(1);
+
+    let destroySettledA = false;
+    const destroyPromiseA = controllerA.destroy().then(() => {
+      destroySettledA = true;
+    });
+
+    // destroy() must wait for in-flight startAutoVad() to settle.
+    await Promise.resolve();
+    expect(destroySettledA).toBe(false);
+
+    triggerLateGetStream();
+    expect(await startPromiseA).toBe(false);
+    await destroyPromiseA;
+
+    expect(destroySettledA).toBe(true);
+    expect(getUserMediaA).toHaveBeenCalledTimes(1);
+    expect(cbA.onError).not.toHaveBeenCalled();
+    expect(stopTrackA).toHaveBeenCalledTimes(1);
+    expect(stopTrackB).toHaveBeenCalledTimes(1);
+
+    // Sub-case B: pending createMicVad resolves with a MicVAD instance during destroy().
+    const { stream: streamB, stopTrackA: stopB1 } = createFakeStream();
+    const vadHarnessB = createFakeMicVadHarness();
+    const cbB = createCallbacks();
+    let resolveVadB!: (vad: MicVadLike) => void;
+
+    const controllerB = new VadController(cbB.callbacks, {
+      getUserMedia: vi.fn(async () => streamB),
+      createMicVad: vi.fn(
+        () =>
+          new Promise<MicVadLike>((resolve) => {
+            resolveVadB = resolve;
+          }),
+      ),
+    });
+
+    const startPromiseB = controllerB.startAutoVad();
+    await vi.waitFor(() => {
+      expect(resolveVadB).toBeTypeOf("function");
+    });
+
+    const destroyPromiseB = controllerB.destroy();
+    resolveVadB(vadHarnessB.micVad);
+
+    expect(await startPromiseB).toBe(false);
+    await destroyPromiseB;
+    expect(vadHarnessB.micVad.destroy).toHaveBeenCalled();
+    expect(stopB1).toHaveBeenCalledTimes(1);
+    expect(cbB.onError).not.toHaveBeenCalled();
+  });
+
+  it("ptt_release_or_abort_during_pcmCapture_start_cancels_without_barge_in_and_catches_vad_resume_error", async () => {
+    const { stream } = createFakeStream();
+    const vadHarness = createFakeMicVadHarness();
+    const cb = createCallbacks();
+
+    let resolvePcmStart!: () => void;
+    const abortMock = vi.fn(async () => {});
+    const stopMock = vi.fn(async () => ({
+      samples: new Float32Array(48000),
+      sampleRate: 48000,
+    }));
+    const startMock = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePcmStart = resolve;
+        }),
+    );
+
+    const controller = new VadController(cb.callbacks, {
+      getUserMedia: vi.fn(async () => stream),
+      createMicVad: vadHarness.createMicVad,
+      createPcmCapture: () => ({
+        start: startMock,
+        stop: stopMock,
+        abort: abortMock,
+        destroy: vi.fn(),
+      }),
+    });
+
+    await controller.startAutoVad();
+
+    // 1. Release (stopPushToTalk) while pcmCapture.start() is still pending.
+    const pttStart1 = controller.startPushToTalk();
+    await vi.waitFor(() => {
+      expect(startMock).toHaveBeenCalledTimes(1);
+    });
+    const pttStop1 = controller.stopPushToTalk();
+    resolvePcmStart();
+
+    expect(await pttStart1).toBe(false);
+    await pttStop1;
+    expect(cb.onBargeInStart).not.toHaveBeenCalled();
+    expect(abortMock).toHaveBeenCalledTimes(1);
+    expect(stopMock).not.toHaveBeenCalled();
+    expect(cb.onCaptureCancelled).toHaveBeenCalledTimes(1);
+    expect(cb.onCaptureCancelled).toHaveBeenLastCalledWith("too_short");
+    expect(vadHarness.micVad.start).toHaveBeenCalledTimes(1);
+
+    // 2. Abort (abortPushToTalk) while pcmCapture.start() is still pending.
+    const pttStart2 = controller.startPushToTalk();
+    await vi.waitFor(() => {
+      expect(startMock).toHaveBeenCalledTimes(2);
+    });
+    const pttAbort2 = controller.abortPushToTalk();
+    resolvePcmStart();
+
+    expect(await pttStart2).toBe(false);
+    await pttAbort2;
+    expect(cb.onBargeInStart).not.toHaveBeenCalled();
+    expect(abortMock).toHaveBeenCalledTimes(2);
+    expect(cb.onCaptureCancelled).toHaveBeenCalledTimes(2);
+    expect(cb.onCaptureCancelled).toHaveBeenLastCalledWith("aborted");
+    expect(vadHarness.micVad.start).toHaveBeenCalledTimes(2);
+
+    // 3. Failing micVad.start() on PTT release is caught, disables Auto-VAD, and emits onError.
+    vi.mocked(vadHarness.micVad.start).mockRejectedValueOnce(
+      new Error("AudioContext resume failed"),
+    );
+    startMock.mockImplementationOnce(async () => {});
+
+    expect(await controller.startPushToTalk()).toBe(true);
+    await expect(controller.stopPushToTalk()).resolves.toBeUndefined();
+
+    expect(controller.isAutoVadActive()).toBe(false);
+    expect(cb.onError).toHaveBeenCalledTimes(1);
+    expect(cb.onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: "vad_init_failed",
+        message: expect.stringContaining("AudioContext resume failed"),
+      }),
+    );
+  });
 });

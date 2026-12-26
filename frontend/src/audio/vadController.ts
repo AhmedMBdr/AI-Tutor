@@ -292,6 +292,7 @@ export class VadController implements VadControllerLike {
   private pttReleasePending: "stop" | "abort" | null = null;
   private pttStartPromise: Promise<boolean> | null = null;
   private destroyed = false;
+  private destroyPromise: Promise<void> | null = null;
 
   constructor(callbacks: VadControllerCallbacks, deps: VadControllerDeps = {}) {
     this.callbacks = callbacks;
@@ -301,6 +302,9 @@ export class VadController implements VadControllerLike {
   }
 
   private async ensureStream(): Promise<MediaStream> {
+    if (this.destroyed) {
+      throw new Error("VadController is destroyed.");
+    }
     if (isStreamLive(this.activeStream)) {
       return this.activeStream;
     }
@@ -330,6 +334,21 @@ export class VadController implements VadControllerLike {
 
     this.pendingStreamPromise = req;
     return req;
+  }
+
+  private async resumeAutoVadIfNeeded(): Promise<void> {
+    if (this.destroyed || !this.autoVadEnabled || !this.micVad || this.pttActive) {
+      return;
+    }
+    try {
+      await this.micVad.start();
+    } catch (err) {
+      this.autoVadDesired = false;
+      this.autoVadEnabled = false;
+      if (!this.destroyed) {
+        this.callbacks.onError?.(classifyError(err, "vad"));
+      }
+    }
   }
 
   private buildVadOptions(): Partial<RealTimeVADOptions> {
@@ -405,7 +424,9 @@ export class VadController implements VadControllerLike {
         await this.ensureStream();
       } catch (err) {
         this.autoVadDesired = false;
-        this.callbacks.onError?.(classifyError(err, "mic"));
+        if (!this.destroyed) {
+          this.callbacks.onError?.(classifyError(err, "mic"));
+        }
         return false;
       }
 
@@ -416,7 +437,18 @@ export class VadController implements VadControllerLike {
       this.autoVadEnabled = true;
       try {
         if (!this.micVad) {
-          this.micVad = await this.createMicVad(this.buildVadOptions());
+          const createdVad = await this.createMicVad(this.buildVadOptions());
+          if (this.destroyed) {
+            this.autoVadDesired = false;
+            this.autoVadEnabled = false;
+            try {
+              await createdVad.destroy();
+            } catch {
+              // Ignore teardown errors.
+            }
+            return false;
+          }
+          this.micVad = createdVad;
           if (this.pttActive || !this.autoVadDesired) {
             await this.micVad.pause();
           }
@@ -429,7 +461,11 @@ export class VadController implements VadControllerLike {
           this.autoVadEnabled = false;
           const vad = this.micVad;
           this.micVad = null;
-          await vad?.destroy();
+          try {
+            await vad?.destroy();
+          } catch {
+            // Ignore teardown errors.
+          }
           return false;
         }
         if (!this.autoVadDesired) {
@@ -440,7 +476,9 @@ export class VadController implements VadControllerLike {
       } catch (err) {
         this.autoVadDesired = false;
         this.autoVadEnabled = false;
-        this.callbacks.onError?.(classifyError(err, "vad"));
+        if (!this.destroyed) {
+          this.callbacks.onError?.(classifyError(err, "vad"));
+        }
         return false;
       }
     };
@@ -479,7 +517,9 @@ export class VadController implements VadControllerLike {
         await this.ensureStream();
       } catch (err) {
         this.pttReleasePending = null;
-        this.callbacks.onError?.(classifyError(err, "mic"));
+        if (!this.destroyed) {
+          this.callbacks.onError?.(classifyError(err, "mic"));
+        }
         return false;
       }
 
@@ -506,25 +546,30 @@ export class VadController implements VadControllerLike {
       } catch (err) {
         this.pttActive = false;
         this.pttReleasePending = null;
-        this.callbacks.onCaptureCancelled?.("error");
-        this.callbacks.onError?.(classifyError(err, "mic"));
-        if (!this.destroyed && this.autoVadEnabled && this.micVad) {
-          try {
-            await this.micVad.start();
-          } catch {
-            // Ignore resume failure during error handling.
-          }
+        if (!this.destroyed) {
+          this.callbacks.onCaptureCancelled?.("error");
+          this.callbacks.onError?.(classifyError(err, "mic"));
+          await this.resumeAutoVadIfNeeded();
         }
         return false;
       }
 
-      if (this.destroyed) {
+      if (this.destroyed || this.pttReleasePending !== null) {
+        const releaseKind = this.pttReleasePending;
         this.pttActive = false;
         this.pttReleasePending = null;
         try {
           await this.pcmCapture?.abort();
         } catch {
           // Ignore teardown errors.
+        }
+        if (!this.destroyed) {
+          if (releaseKind !== null) {
+            this.callbacks.onCaptureCancelled?.(
+              releaseKind === "abort" ? "aborted" : "too_short",
+            );
+          }
+          await this.resumeAutoVadIfNeeded();
         }
         return false;
       }
@@ -558,23 +603,27 @@ export class VadController implements VadControllerLike {
         samples.length === 0 ||
         rawDurationMs < DEFAULT_VAD_TUNING.MIN_PTT_DURATION_MS
       ) {
-        this.callbacks.onCaptureCancelled?.("too_short");
+        if (!this.destroyed) {
+          this.callbacks.onCaptureCancelled?.("too_short");
+        }
         return;
       }
 
       const { audioB64, durationMs } = encodePcmToWavBase64(samples, sampleRate);
-      this.callbacks.onSpeechSegment({
-        audioB64,
-        durationMs,
-        source: "ptt",
-      });
-    } catch (err) {
-      this.callbacks.onCaptureCancelled?.("error");
-      this.callbacks.onError?.(classifyError(err, "mic"));
-    } finally {
-      if (!this.destroyed && this.autoVadEnabled && this.micVad) {
-        await this.micVad.start();
+      if (!this.destroyed) {
+        this.callbacks.onSpeechSegment({
+          audioB64,
+          durationMs,
+          source: "ptt",
+        });
       }
+    } catch (err) {
+      if (!this.destroyed) {
+        this.callbacks.onCaptureCancelled?.("error");
+        this.callbacks.onError?.(classifyError(err, "mic"));
+      }
+    } finally {
+      await this.resumeAutoVadIfNeeded();
     }
   }
 
@@ -592,10 +641,10 @@ export class VadController implements VadControllerLike {
     try {
       await this.pcmCapture?.abort();
     } finally {
-      this.callbacks.onCaptureCancelled?.("aborted");
-      if (!this.destroyed && this.autoVadEnabled && this.micVad) {
-        await this.micVad.start();
+      if (!this.destroyed) {
+        this.callbacks.onCaptureCancelled?.("aborted");
       }
+      await this.resumeAutoVadIfNeeded();
     }
   }
 
@@ -608,6 +657,9 @@ export class VadController implements VadControllerLike {
   }
 
   async destroy(): Promise<void> {
+    if (this.destroyPromise) {
+      return this.destroyPromise;
+    }
     if (this.destroyed) {
       return;
     }
@@ -616,45 +668,61 @@ export class VadController implements VadControllerLike {
     this.autoVadEnabled = false;
     this.pttReleasePending = null;
 
-    if (this.pttActive) {
-      this.pttActive = false;
-      try {
-        await this.pcmCapture?.abort();
-      } catch {
-        // Ignore teardown errors.
+    const runTeardown = async (): Promise<void> => {
+      const pendingInits: Array<Promise<unknown>> = [];
+      if (this.autoVadStartPromise) {
+        pendingInits.push(this.autoVadStartPromise);
       }
-    }
-
-    if (this.pcmCapture) {
-      const cap = this.pcmCapture;
-      this.pcmCapture = null;
-      try {
-        await cap.destroy();
-      } catch {
-        // Ignore teardown errors.
+      if (this.pttStartPromise) {
+        pendingInits.push(this.pttStartPromise);
       }
-    }
-
-    if (this.micVad) {
-      const vad = this.micVad;
-      this.micVad = null;
-      try {
-        await vad.destroy();
-      } catch {
-        // Ignore teardown errors.
+      if (pendingInits.length > 0) {
+        await Promise.allSettled(pendingInits);
       }
-    }
 
-    for (const stream of this.trackedStreams) {
-      for (const track of stream.getTracks()) {
+      if (this.pttActive) {
+        this.pttActive = false;
         try {
-          track.stop();
+          await this.pcmCapture?.abort();
         } catch {
           // Ignore teardown errors.
         }
       }
-    }
-    this.trackedStreams.clear();
-    this.activeStream = null;
+
+      if (this.pcmCapture) {
+        const cap = this.pcmCapture;
+        this.pcmCapture = null;
+        try {
+          await cap.destroy();
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
+
+      if (this.micVad) {
+        const vad = this.micVad;
+        this.micVad = null;
+        try {
+          await vad.destroy();
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
+
+      for (const stream of this.trackedStreams) {
+        for (const track of stream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // Ignore teardown errors.
+          }
+        }
+      }
+      this.trackedStreams.clear();
+      this.activeStream = null;
+    };
+
+    this.destroyPromise = runTeardown();
+    return this.destroyPromise;
   }
 }
