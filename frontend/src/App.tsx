@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef } from "react";
 import { RefreshCw } from "lucide-react";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useSystemStore } from "./state/systemStore";
+import { usePrepStore } from "./state/prepStore";
+import { PrepView } from "./components/PrepView";
 import {
   ExcalidrawBoard,
   applySemanticElements,
@@ -38,6 +40,9 @@ export default function App() {
   const health = useSystemStore((s) => s.health);
   const loading = useSystemStore((s) => s.loading);
   const refreshHealth = useSystemStore((s) => s.refreshHealth);
+  const activeView = usePrepStore((s) => s.activeView);
+  const activeLesson = usePrepStore((s) => s.activeLesson);
+  const setActiveView = usePrepStore((s) => s.setActiveView);
 
   useEffect(() => {
     void refreshHealth();
@@ -95,6 +100,65 @@ export default function App() {
           >
             Local AI CS Tutor
           </h1>
+          <div
+            role="tablist"
+            aria-label="Workspace view"
+            style={{
+              display: "inline-flex",
+              padding: "2px",
+              borderRadius: "7px",
+              backgroundColor: "var(--bg-surface)",
+              border: "1px solid var(--border-subtle)",
+              gap: "2px",
+            }}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeView === "whiteboard"}
+              onClick={() => setActiveView("whiteboard")}
+              style={{
+                height: "24px",
+                padding: "0 10px",
+                borderRadius: "5px",
+                border: "none",
+                backgroundColor:
+                  activeView === "whiteboard" ? "var(--bg-elevated)" : "transparent",
+                color:
+                  activeView === "whiteboard"
+                    ? "var(--text-primary)"
+                    : "var(--text-secondary)",
+                fontSize: "12px",
+                fontWeight: activeView === "whiteboard" ? 600 : 500,
+                cursor: "pointer",
+              }}
+            >
+              Whiteboard
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeView === "prep"}
+              onClick={() => setActiveView("prep")}
+              style={{
+                height: "24px",
+                padding: "0 10px",
+                borderRadius: "5px",
+                border: "none",
+                backgroundColor:
+                  activeView === "prep" ? "var(--bg-elevated)" : "transparent",
+                color:
+                  activeView === "prep"
+                    ? "var(--text-primary)"
+                    : "var(--text-secondary)",
+                fontSize: "12px",
+                fontWeight: activeView === "prep" ? 600 : 500,
+                cursor: "pointer",
+              }}
+            >
+              Prep Lecture
+            </button>
+          </div>
           <span
             style={{
               fontSize: "11px",
@@ -106,28 +170,49 @@ export default function App() {
               color: "var(--text-secondary)",
             }}
           >
-            EN
+            {activeLesson?.language === "ar-EG" ? "ar-EG" : "EN"}
           </span>
+          {activeLesson && (
+            <span
+              style={{
+                fontSize: "11px",
+                fontWeight: 500,
+                padding: "2px 8px",
+                borderRadius: "999px",
+                backgroundColor: "rgba(79, 140, 255, 0.14)",
+                border: "1px solid var(--accent-main)",
+                color: "var(--text-primary)",
+                maxWidth: "240px",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {activeLesson.title} · {activeLesson.language === "ar-EG" ? "ar-EG" : "EN"}
+            </span>
+          )}
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <button
-            type="button"
-            onClick={handleTestDraw}
-            style={{
-              height: "28px",
-              padding: "0 10px",
-              borderRadius: "6px",
-              border: "1px solid var(--border-subtle)",
-              backgroundColor: "var(--bg-surface)",
-              color: "var(--text-primary)",
-              fontSize: "12px",
-              fontWeight: 500,
-              cursor: "pointer",
-            }}
-          >
-            Test Draw
-          </button>
+          {activeView === "whiteboard" && (
+            <button
+              type="button"
+              onClick={handleTestDraw}
+              style={{
+                height: "28px",
+                padding: "0 10px",
+                borderRadius: "6px",
+                border: "1px solid var(--border-subtle)",
+                backgroundColor: "var(--bg-surface)",
+                color: "var(--text-primary)",
+                fontSize: "12px",
+                fontWeight: 500,
+                cursor: "pointer",
+              }}
+            >
+              Test Draw
+            </button>
+          )}
 
           <button
             type="button"
@@ -220,7 +305,11 @@ export default function App() {
           backgroundColor: "var(--bg-canvas)",
         }}
       >
-        <ExcalidrawBoard onApiReady={handleApiReady} />
+        {activeView === "whiteboard" ? (
+          <ExcalidrawBoard onApiReady={handleApiReady} />
+        ) : (
+          <PrepView />
+        )}
       </main>
     </div>
   );
