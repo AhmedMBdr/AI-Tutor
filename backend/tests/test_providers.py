@@ -183,6 +183,44 @@ async def test_settings_put_hot_swaps_provider_registry_and_health_masks_keys(tm
         await mock_http.aclose()
 
 
+async def test_settings_put_incomplete_openai_vision_returns_400_without_overwriting(tmp_path: Path):
+    store = SettingsStore(tmp_path / "config.local.json")
+    initial = AppSettings(
+        stt_cache_root=str(tmp_path),
+        piper_voices_dir=str(tmp_path),
+        providers=ProviderSettings(
+            vision_provider="local_llama_vision",
+            vision_api_key="sk-vision-secret",
+        ),
+    )
+    store.save(initial)
+    registry = ProviderRegistry(initial)
+
+    app.dependency_overrides[get_settings_store] = lambda: store
+    app.dependency_overrides[get_provider_registry] = lambda: registry
+    try:
+        with TestClient(app) as client:
+            bad = initial.model_copy(
+                update={
+                    "providers": initial.providers.model_copy(
+                        update={
+                            "vision_provider": "openai_compatible_vision",
+                            "vision_base_url": "",
+                            "vision_model": "",
+                        }
+                    )
+                }
+            )
+            r_put = client.put("/api/settings", json=bad.model_dump())
+            assert r_put.status_code == 400
+            assert "sk-vision-secret" not in r_put.text
+            assert store.load().providers.vision_provider == "local_llama_vision"
+            assert registry.get_vision().provider_id == "local_llama_vision"
+    finally:
+        app.dependency_overrides.clear()
+        await registry.aclose()
+
+
 @pytest.mark.live
 async def test_live_local_piper_and_whisper_roundtrip():
     piper_dir = Path(r"D:\ai-cache\piper-voices")

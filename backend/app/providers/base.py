@@ -111,7 +111,11 @@ class TTSProvider(ABC):
 
     @abstractmethod
     async def synthesize(
-        self, text: str, language: str = "en", voice: str | None = None
+        self,
+        text: str,
+        language: str = "en",
+        voice: str | None = None,
+        cancel_event: asyncio.Event | None = None,
     ) -> TTSResult: ...
 
     async def aclose(self) -> None:

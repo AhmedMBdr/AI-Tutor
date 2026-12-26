@@ -19,7 +19,7 @@ from app.models.settings import (
     LlamaHealthStatus,
     VaultHealthStatus,
 )
-from app.providers.errors import ProviderUnavailableError
+from app.providers.errors import ProviderUnavailableError, VisionUnavailableError
 from app.providers.registry import ProviderRegistry
 
 router = APIRouter(prefix="/api", tags=["system"])
@@ -145,7 +145,7 @@ async def update_settings(
 ) -> AppSettings:
     try:
         await registry.reload(payload)
-    except ProviderUnavailableError as exc:
+    except (ProviderUnavailableError, VisionUnavailableError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return store.save(payload)
 

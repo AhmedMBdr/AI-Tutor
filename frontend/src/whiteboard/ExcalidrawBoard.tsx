@@ -82,7 +82,8 @@ export function ExcalidrawBoard({ onApiReady }: ExcalidrawBoardProps) {
         excalidrawAPI={handleApi}
         initialData={{
           appState: {
-            viewBackgroundColor: "#12151C",
+            // Excalidraw's dark theme applies invert(93%) hue-rotate(180deg) to logical light colors.
+            viewBackgroundColor: "#F8FCFF",
           },
         }}
       />

@@ -21,7 +21,8 @@ function createSampleBox(): SemanticElementSkeleton {
     width: 200,
     height: 80,
     strokeColor: "#4F8CFF",
-    backgroundColor: "#1F2631",
+    // Logical light fill inverts to dark --bg-elevated under Excalidraw's dark theme filter.
+    backgroundColor: "#E1E9F6",
     fillStyle: "solid",
     label: { text: `Test Node ${idx + 1}` },
     customData: {
