@@ -17,7 +17,7 @@ import type {
   VisionModeChoice,
 } from "../types/prep";
 
-export type AppView = "whiteboard" | "prep";
+export type AppView = "whiteboard" | "prep" | "tutor";
 
 const POLL_INTERVAL_MS = 1000;
 
@@ -61,6 +61,7 @@ interface PrepState {
     payload: ObjectiveUpdateRequest,
   ) => Promise<ObjectiveChunk>;
   startLesson: (slug: string, title: string, language: "en" | "ar-EG") => void;
+  clearActiveLesson: () => void;
 }
 
 export const usePrepStore = create<PrepState>((set, get) => ({
@@ -222,4 +223,6 @@ export const usePrepStore = create<PrepState>((set, get) => ({
       activeView: "whiteboard",
     });
   },
+
+  clearActiveLesson: () => set({ activeLesson: null }),
 }));

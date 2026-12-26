@@ -4,6 +4,7 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useSystemStore } from "./state/systemStore";
 import { usePrepStore } from "./state/prepStore";
 import { PrepView } from "./components/PrepView";
+import { TutorView } from "./components/TutorView";
 import { fetchSettings, saveSettings } from "./api/system";
 import { saveBoard } from "./api/boards";
 import type { EquationRenderMode } from "./types/system";
@@ -62,6 +63,7 @@ export default function App() {
   const activeView = usePrepStore((s) => s.activeView);
   const activeLesson = usePrepStore((s) => s.activeLesson);
   const setActiveView = usePrepStore((s) => s.setActiveView);
+  const clearActiveLesson = usePrepStore((s) => s.clearActiveLesson);
 
   const [demoId, setDemoId] = useState<MockLessonId>("os_paging");
   const [beatIndex, setBeatIndex] = useState(0);
@@ -230,6 +232,9 @@ export default function App() {
   const isOnline = health?.backend_status === "ok";
   const llamaReady = health?.llama_server.status === "ok";
   const sttEnReady = health?.stt?.en?.status === "ready";
+  const isTutorVisible =
+    activeView === "tutor" || (activeView === "whiteboard" && activeLesson !== null);
+  const isSandboxVisible = activeView === "whiteboard" && activeLesson === null;
 
   return (
     <div
@@ -283,21 +288,24 @@ export default function App() {
             <button
               type="button"
               role="tab"
-              aria-selected={activeView === "whiteboard"}
-              onClick={() => setActiveView("whiteboard")}
+              aria-selected={isSandboxVisible}
+              onClick={() => {
+                clearActiveLesson();
+                setActiveView("whiteboard");
+              }}
               style={{
                 height: "24px",
                 padding: "0 10px",
                 borderRadius: "5px",
                 border: "none",
-                backgroundColor:
-                  activeView === "whiteboard" ? "var(--bg-elevated)" : "transparent",
-                color:
-                  activeView === "whiteboard"
-                    ? "var(--text-primary)"
-                    : "var(--text-secondary)",
+                backgroundColor: isSandboxVisible
+                  ? "var(--bg-elevated)"
+                  : "transparent",
+                color: isSandboxVisible
+                  ? "var(--text-primary)"
+                  : "var(--text-secondary)",
                 fontSize: "12px",
-                fontWeight: activeView === "whiteboard" ? 600 : 500,
+                fontWeight: isSandboxVisible ? 600 : 500,
                 cursor: "pointer",
               }}
             >
@@ -325,6 +333,29 @@ export default function App() {
               }}
             >
               Prep Lecture
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isTutorVisible}
+              onClick={() => setActiveView("tutor")}
+              style={{
+                height: "24px",
+                padding: "0 10px",
+                borderRadius: "5px",
+                border: "none",
+                backgroundColor: isTutorVisible
+                  ? "var(--bg-elevated)"
+                  : "transparent",
+                color: isTutorVisible
+                  ? "var(--text-primary)"
+                  : "var(--text-secondary)",
+                fontSize: "12px",
+                fontWeight: isTutorVisible ? 600 : 500,
+                cursor: "pointer",
+              }}
+            >
+              Live Tutor
             </button>
           </div>
           <span
@@ -362,7 +393,7 @@ export default function App() {
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          {activeView === "whiteboard" && (
+          {isSandboxVisible && (
             <button
               type="button"
               onClick={handleTestDraw}
@@ -465,7 +496,7 @@ export default function App() {
         </div>
       </header>
 
-      {activeView === "whiteboard" && (
+      {isSandboxVisible && (
         <div
           data-testid="sandbox-toolbar"
           style={{
@@ -662,7 +693,9 @@ export default function App() {
           backgroundColor: "var(--bg-canvas)",
         }}
       >
-        {activeView === "whiteboard" ? (
+        {isTutorVisible ? (
+          <TutorView />
+        ) : activeView === "whiteboard" ? (
           <ExcalidrawBoard onApiReady={handleApiReady} />
         ) : (
           <PrepView />

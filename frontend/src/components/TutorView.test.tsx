@@ -1,0 +1,830 @@
+import { useEffect } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ExcalidrawElement,
+  OrderedExcalidrawElement,
+} from "@excalidraw/excalidraw/element/types";
+import type {
+  BinaryFileData,
+  BinaryFiles,
+  ExcalidrawImperativeAPI,
+} from "@excalidraw/excalidraw/types";
+import type { HealthResponse } from "../types/system";
+import type { LectureSummary } from "../types/prep";
+import type {
+  ClientWsMessage,
+  ServerWsMessage,
+  SessionHandoffMeta,
+  SessionStateSnapshot,
+} from "../types/session";
+
+const {
+  mockGetSceneElements,
+  mockUpdateScene,
+  mockAddFiles,
+  mockScrollToContent,
+  mockConvertToExcalidrawElements,
+  pointerHandlers,
+  sceneState,
+} = vi.hoisted(() => {
+  const state = {
+    elements: [] as ExcalidrawElement[],
+    files: {} as BinaryFiles,
+  };
+  const handlers: {
+    onPointerUpdate: ((payload: { pointer: { x: number; y: number } }) => void) | null;
+  } = { onPointerUpdate: null };
+
+  const getSceneElements = vi.fn(() => state.elements);
+  const updateScene = vi.fn((scene: { elements?: readonly ExcalidrawElement[] }) => {
+    if (scene.elements) {
+      state.elements = Array.from(scene.elements);
+    }
+  });
+  const addFiles = vi.fn((incoming: BinaryFileData[]) => {
+    for (const file of incoming) {
+      state.files[file.id] = file;
+    }
+  });
+  const scrollToContent = vi.fn();
+  const convertToExcalidrawElements = vi.fn(
+    (elements: Array<Record<string, unknown>> | null) =>
+      (elements ?? []).map((el, idx) => ({
+        ...el,
+        id: typeof el.id === "string" ? el.id : `el_${idx}`,
+        x: typeof el.x === "number" ? el.x : 0,
+        y: typeof el.y === "number" ? el.y : 0,
+        width: typeof el.width === "number" ? el.width : 160,
+        height: typeof el.height === "number" ? el.height : 70,
+        isDeleted: false,
+      })) as unknown as OrderedExcalidrawElement[],
+  );
+
+  return {
+    mockGetSceneElements: getSceneElements,
+    mockUpdateScene: updateScene,
+    mockAddFiles: addFiles,
+    mockScrollToContent: scrollToContent,
+    mockConvertToExcalidrawElements: convertToExcalidrawElements,
+    pointerHandlers: handlers,
+    sceneState: state,
+  };
+});
+
+vi.mock("@excalidraw/excalidraw", () => ({
+  convertToExcalidrawElements: mockConvertToExcalidrawElements,
+  Excalidraw: ({
+    excalidrawAPI,
+    onPointerUpdate,
+  }: {
+    excalidrawAPI?: (api: ExcalidrawImperativeAPI) => void;
+    onPointerUpdate?: (payload: { pointer: { x: number; y: number } }) => void;
+  }) => {
+    useEffect(() => {
+      pointerHandlers.onPointerUpdate = onPointerUpdate ?? null;
+      return () => {
+        pointerHandlers.onPointerUpdate = null;
+      };
+    }, [onPointerUpdate]);
+
+    useEffect(() => {
+      excalidrawAPI?.({
+        getSceneElements: mockGetSceneElements,
+        updateScene: mockUpdateScene,
+        addFiles: mockAddFiles,
+        getAppState: () => ({
+          scrollX: 0,
+          scrollY: 0,
+          width: 1200,
+          height: 800,
+          zoom: { value: 1 },
+        }),
+        getFiles: () => sceneState.files,
+        scrollToContent: mockScrollToContent,
+      } as unknown as ExcalidrawImperativeAPI);
+    }, [excalidrawAPI]);
+
+    return <div data-testid="excalidraw-mock" />;
+  },
+}));
+
+import App from "../App";
+import { TutorAudioPlayer } from "../audio/audioPlayer";
+import { usePrepStore } from "../state/prepStore";
+import { useSessionStore } from "../state/sessionStore";
+import { useSystemStore } from "../state/systemStore";
+import { TutorView } from "./TutorView";
+
+class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
+  static OPEN = 1;
+  static CLOSED = 3;
+
+  readyState = FakeWebSocket.OPEN;
+  onopen: ((ev: unknown) => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onerror: ((ev: unknown) => void) | null = null;
+  onclose: ((ev: unknown) => void) | null = null;
+  readonly url: string;
+  readonly sent: ClientWsMessage[] = [];
+  closed = false;
+
+  constructor(url: string) {
+    this.url = url;
+    FakeWebSocket.instances.push(this);
+  }
+
+  send(data: string): void {
+    this.sent.push(JSON.parse(data) as ClientWsMessage);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({});
+  }
+
+  triggerOpen(): void {
+    this.readyState = FakeWebSocket.OPEN;
+    this.onopen?.({});
+  }
+
+  receive(msg: ServerWsMessage): void {
+    this.onmessage?.({ data: JSON.stringify(msg) });
+  }
+}
+
+const healthyResponse: HealthResponse = {
+  status: "ok",
+  backend_status: "ok",
+  llama_server: {
+    status: "ok",
+    url: "http://127.0.0.1:8081",
+    models: ["qwen3.5-4b-uncensored.gguf"],
+    managed: false,
+    pid: null,
+    detail: "",
+  },
+  obsidian_vault: {
+    status: "valid",
+    path: "D:\\Obsidian\\TutorVault",
+    detail: "",
+  },
+  stt: {
+    en: { status: "ready", path: "D:\\ai-cache\\small.en", detail: "" },
+    "ar-EG": { status: "not_downloaded", path: null, detail: "" },
+  },
+  tts: {
+    en: { status: "ready", path: "D:\\ai-cache\\piper-voices\\en_US-lessac-medium.onnx", detail: "" },
+  },
+  active_providers: {
+    llm: "local_llama",
+    vision: "local_llama_vision",
+    stt: "faster_whisper_cpu",
+    tts: "piper_local",
+  },
+  equation_render_mode: "unicode",
+};
+
+const sampleLecture: LectureSummary = {
+  slug: "virtual-memory-basics",
+  title: "Virtual Memory Basics",
+  source_filename: "vm.pdf",
+  objective_count: 2,
+  diagram_count: 1,
+  updated_at: "2026-12-26T10:00:00Z",
+  warnings: [],
+};
+
+const sampleHandoff: SessionHandoffMeta = {
+  session_id: "sess-prev",
+  lecture_slug: "virtual-memory-basics",
+  lecture_title: "Virtual Memory Basics",
+  language: "en",
+  current_objective_index: 1,
+  current_objective_number: 2,
+  completed_objective_numbers: [1],
+  visual_step_index: 1,
+  mode: "main",
+  reason: "session_end",
+  handoff_filename: "2026-12-26-virtual-memory-basics-obj2.md",
+  board_filename: "2026-12-26-virtual-memory-basics-obj2.excalidraw",
+  active_canvas_ids: ["tlb"],
+  board_summary: "TLB cache node",
+  compressed_summary: "Completed Obj 1; halfway through Obj 2.",
+  token_count: 1400,
+  created_at: "2026-12-26T12:00:00Z",
+};
+
+function makeSnapshot(overrides: Partial<SessionStateSnapshot> = {}): SessionStateSnapshot {
+  return {
+    session_id: "sess-live-1",
+    lecture_slug: "virtual-memory-basics",
+    lecture_title: "Virtual Memory Basics",
+    language: "en",
+    mode: "main",
+    current_objective_index: 0,
+    current_objective_number: 1,
+    current_objective_title: "Page Tables & Address Translation",
+    total_objectives: 2,
+    completed_objective_numbers: [],
+    visual_step_index: 0,
+    total_visual_steps: 3,
+    active_branch: null,
+    branch_depth: 0,
+    active_canvas_ids: [],
+    board_summary: "",
+    compressed_summary: "",
+    rolling_turn_count: 0,
+    last_prompt_tokens: 1350,
+    last_handoff_filename: null,
+    last_board_filename: null,
+    restored_board_scene: null,
+    objectives: [
+      {
+        number: 1,
+        slug: "page-tables",
+        filename: "01-page-tables.md",
+        title: "Page Tables & Address Translation",
+        token_count: 600,
+        source_pages: [1, 2],
+      },
+      {
+        number: 2,
+        slug: "tlb-caching",
+        filename: "02-tlb-caching.md",
+        title: "TLB Caching",
+        token_count: 550,
+        source_pages: [3, 4],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+async function flushAsync(turns = 8): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+function findBySemanticId(semanticId: string): ExcalidrawElement | undefined {
+  return sceneState.elements.find(
+    (el) =>
+      (el.customData as { semanticId?: string } | undefined)?.semanticId ===
+      semanticId,
+  );
+}
+
+function resetStores() {
+  sceneState.elements = [];
+  sceneState.files = {};
+  FakeWebSocket.instances = [];
+
+  useSystemStore.setState({ health: healthyResponse, loading: false, error: null });
+  usePrepStore.setState({
+    activeView: "whiteboard",
+    lectures: [],
+    selectedLecture: null,
+    activeJob: null,
+    activeLesson: null,
+    loadingLectures: false,
+    uploading: false,
+    error: null,
+  });
+
+  const s = useSessionStore.getState();
+  s.engine.reset();
+  useSessionStore.setState({
+    sessionId: null,
+    snapshot: null,
+    wsConnected: false,
+    status: "idle",
+    isPaused: false,
+    playbackSpeed: 1,
+    isMuted: false,
+    equationMode: "unicode",
+    pointedElement: null,
+    currentCaption: "",
+    activeBeatId: null,
+    activeTurnId: null,
+    branchStack: [],
+    activeBranchTitle: null,
+    lessonTrack: [],
+    lastHandoff: null,
+    lastError: null,
+    hasReplayableBeat: false,
+  });
+}
+
+describe("TutorView, LessonSidebar, Handoff Launcher & App integration", () => {
+  const OriginalWebSocket = globalThis.WebSocket;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+    mockGetSceneElements.mockImplementation(() => sceneState.elements);
+    mockUpdateScene.mockImplementation(
+      (scene: { elements?: readonly ExcalidrawElement[] }) => {
+        if (scene.elements) {
+          sceneState.elements = Array.from(scene.elements);
+        }
+      },
+    );
+    mockAddFiles.mockImplementation((incoming: BinaryFileData[]) => {
+      for (const file of incoming) {
+        sceneState.files[file.id] = file;
+      }
+    });
+    mockConvertToExcalidrawElements.mockImplementation(
+      (elements: Array<Record<string, unknown>> | null) =>
+        (elements ?? []).map((el, idx) => ({
+          ...el,
+          id: typeof el.id === "string" ? el.id : `el_${idx}`,
+          x: typeof el.x === "number" ? el.x : 0,
+          y: typeof el.y === "number" ? el.y : 0,
+          width: typeof el.width === "number" ? el.width : 160,
+          height: typeof el.height === "number" ? el.height : 70,
+          isDeleted: false,
+        })) as unknown as OrderedExcalidrawElement[],
+    );
+    vi.spyOn(TutorAudioPlayer.prototype, "playBeatSpeech").mockResolvedValue({
+      aborted: false,
+      usedFallback: true,
+    });
+    (globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket =
+      FakeWebSocket as unknown as typeof WebSocket;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    (globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket =
+      OriginalWebSocket;
+  });
+
+  it("renders_launcher_with_saved_obsidian_handoffs_and_resumes_in_one_click", async () => {
+    const restoredSnapshot = makeSnapshot({
+      session_id: "sess-resumed-1",
+      current_objective_index: 1,
+      current_objective_number: 2,
+      current_objective_title: "TLB Caching",
+      completed_objective_numbers: [1],
+      restored_board_scene: {
+        type: "excalidraw",
+        version: 2,
+        elements: [
+          {
+            id: "tlb",
+            type: "rectangle",
+            x: 100,
+            y: 120,
+            width: 180,
+            height: 70,
+            isDeleted: false,
+            customData: { semanticId: "tlb", label: "TLB Cache", kind: "box" },
+          },
+        ],
+        appState: {},
+        files: {},
+      },
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/health" && method === "GET") {
+        return Promise.resolve(jsonResponse(healthyResponse));
+      }
+      if (url === "/api/sessions" && method === "GET") {
+        return Promise.resolve(jsonResponse([sampleHandoff]));
+      }
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([sampleLecture]));
+      }
+      if (url === "/api/sessions/resume" && method === "POST") {
+        return Promise.resolve(jsonResponse(restoredSnapshot));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    render(<App />);
+
+    // Initial mount must ONLY fetch /api/health (Phase 1-3 regression lock).
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe("/api/health");
+
+    // Open Live Tutor tab -> fetches /api/sessions and /api/lectures.
+    fireEvent.click(screen.getByRole("tab", { name: /live tutor/i }));
+
+    expect(
+      await screen.findByText(/virtual-memory-basics · Obj 2 · EN/i),
+    ).toBeInTheDocument();
+
+    // Click 1-click Resume button.
+    fireEvent.click(screen.getByRole("button", { name: /resume in en/i }));
+
+    await waitFor(() => {
+      expect(
+        fetchSpy.mock.calls.some(
+          ([url, init]) => url === "/api/sessions/resume" && init?.method === "POST",
+        ),
+      ).toBe(true);
+    });
+
+    // Restores saved board via updateScene and connects /ws/session/sess-resumed-1.
+    await waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    });
+    expect(FakeWebSocket.instances[0]?.url).toContain("/ws/session/sess-resumed-1");
+    await waitFor(() => {
+      expect(mockUpdateScene).toHaveBeenCalled();
+    });
+    expect(sceneState.elements.some((el) => el.id === "tlb")).toBe(true);
+  });
+
+  it("full_text_mode_live_walkthrough_beats_pointer_interruption_branch_and_language_switch", async () => {
+    const initialSnapshot = makeSnapshot({ session_id: "sess-en-1", language: "en" });
+    const arabicSnapshot = makeSnapshot({
+      session_id: "sess-ar-2",
+      language: "ar-EG",
+      current_objective_index: 1,
+      current_objective_number: 2,
+      current_objective_title: "TLB Caching",
+      completed_objective_numbers: [1],
+    });
+
+    const resumePayloads: unknown[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/sessions" && method === "POST") {
+        return Promise.resolve(jsonResponse(initialSnapshot));
+      }
+      if (url === "/api/sessions/resume" && method === "POST") {
+        resumePayloads.push(JSON.parse(String(init?.body ?? "{}")));
+        return Promise.resolve(jsonResponse(arabicSnapshot));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    usePrepStore.setState({
+      activeView: "whiteboard",
+      activeLesson: {
+        slug: "virtual-memory-basics",
+        title: "Virtual Memory Basics",
+        language: "en",
+      },
+    });
+
+    render(<TutorView />);
+
+    await waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    });
+    const ws1 = FakeWebSocket.instances[0]!;
+
+    await act(async () => {
+      ws1.triggerOpen();
+      ws1.receive({ type: "SESSION_STATE", snapshot: initialSnapshot });
+      await flushAsync();
+    });
+
+    // Verify Objective stepper pills (Obj 1 ●, Obj 2).
+    expect(screen.getByText(/Obj 1 ●/)).toBeInTheDocument();
+    expect(screen.getByText(/^Obj 2$/)).toBeInTheDocument();
+
+    // Stream Agenda + 3 beats onto Excalidraw while displaying live captions.
+    await act(async () => {
+      ws1.receive({ type: "TURN_STARTED", turn_id: "turn-1", prompt_tokens: 1620 });
+      ws1.receive({
+        type: "BEAT_ACTIONS",
+        turn_id: "turn-1",
+        beat_id: "b1",
+        beat: {
+          beat_id: "b1",
+          speech_text: "Today we cover Page Tables and Address Translation.",
+          pause_ms: 0,
+          actions: [
+            {
+              type: "add_node",
+              id: "title",
+              kind: "note",
+              label: "Page Tables & Address Translation",
+              zone: "header",
+            },
+            {
+              type: "add_node",
+              id: "va",
+              kind: "box",
+              label: "Virtual Address",
+              zone: "left",
+            },
+          ],
+        },
+      });
+      ws1.receive({ type: "BEAT_DONE", turn_id: "turn-1", beat_id: "b1" });
+      ws1.receive({
+        type: "BEAT_ACTIONS",
+        turn_id: "turn-1",
+        beat_id: "b2",
+        beat: {
+          beat_id: "b2",
+          speech_text: "The CPU sends the virtual page number to the Page Table.",
+          pause_ms: 0,
+          actions: [
+            {
+              type: "add_node",
+              id: "pt",
+              kind: "box",
+              label: "Page Table",
+              zone: "center",
+            },
+            { type: "connect", from_id: "va", to_id: "pt", label: "VPN" },
+          ],
+        },
+      });
+      ws1.receive({ type: "BEAT_DONE", turn_id: "turn-1", beat_id: "b2" });
+      ws1.receive({
+        type: "BEAT_ACTIONS",
+        turn_id: "turn-1",
+        beat_id: "b3",
+        beat: {
+          beat_id: "b3",
+          speech_text: "The Page Table maps it to a Physical Frame in RAM.",
+          pause_ms: 0,
+          actions: [
+            {
+              type: "add_node",
+              id: "ram",
+              kind: "box",
+              label: "Physical Frame",
+              zone: "right",
+            },
+            { type: "connect", from_id: "pt", to_id: "ram", label: "PFN" },
+          ],
+        },
+      });
+      ws1.receive({ type: "BEAT_DONE", turn_id: "turn-1", beat_id: "b3" });
+      await flushAsync(20);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("live-caption")).toHaveTextContent(
+        "The Page Table maps it to a Physical Frame in RAM.",
+      );
+    });
+    expect(findBySemanticId("va")).toBeDefined();
+    expect(findBySemanticId("pt")).toBeDefined();
+    expect(findBySemanticId("ram")).toBeDefined();
+
+    // Simulate pointer hover over the Page Table box.
+    const ptEl = findBySemanticId("pt")!;
+    await act(async () => {
+      pointerHandlers.onPointerUpdate?.({
+        pointer: { x: ptEl.x + 10, y: ptEl.y + 10 },
+      });
+      await flushAsync();
+    });
+    expect(screen.getByTestId("pointer-hud")).toHaveTextContent(
+      /Pointing at: [“"]Page Table[”"] \(pt\)/,
+    );
+
+    // Submit text question mid-turn in LessonSidebar fallback bar.
+    const input = screen.getByPlaceholderText(/ask a question/i);
+    fireEvent.change(input, { target: { value: "What if the valid bit is 0?" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const sentTypes = ws1.sent.map((m) => m.type);
+    expect(sentTypes).toContain("CANCEL_TURN");
+    expect(sentTypes).toContain("COMMITTED_BOARD_SYNC");
+    const userTextMsg = ws1.sent.find((m) => m.type === "USER_TEXT");
+    expect(userTextMsg).toEqual({
+      type: "USER_TEXT",
+      text: "What if the valid bit is 0?",
+      pointed_element: {
+        semantic_id: "pt",
+        label: "Page Table",
+        kind: "box",
+      },
+    });
+
+    // Stream a branch beat (open_branch("Page Fault Trap")).
+    const branchSnapshot = makeSnapshot({
+      session_id: "sess-en-1",
+      mode: "branch",
+      branch_depth: 1,
+      active_branch: {
+        branch_id: "br-1",
+        title: "Page Fault Trap",
+        opened_at: "2026-12-26T12:05:00Z",
+        saved_canvas_ids: ["pt"],
+        saved_board_summary: "Page Table",
+        notes: [],
+      },
+    });
+
+    await act(async () => {
+      ws1.receive({ type: "SESSION_STATE", snapshot: branchSnapshot });
+      ws1.receive({ type: "TURN_STARTED", turn_id: "turn-2", prompt_tokens: 1840 });
+      ws1.receive({
+        type: "BEAT_ACTIONS",
+        turn_id: "turn-2",
+        beat_id: "b2",
+        beat: {
+          beat_id: "b2",
+          speech_text: "A zero valid bit triggers a Page Fault Trap into the OS.",
+          pause_ms: 0,
+          actions: [
+            { type: "open_branch", title: "Page Fault Trap" },
+            {
+              type: "add_node",
+              id: "trap",
+              kind: "box",
+              label: "OS Trap Handler",
+              zone: "center",
+            },
+          ],
+        },
+      });
+      ws1.receive({ type: "BEAT_DONE", turn_id: "turn-2", beat_id: "b2" });
+      await flushAsync(12);
+    });
+
+    const branchBanner = screen.getByTestId("branch-mode-banner");
+    expect(branchBanner).toHaveTextContent(
+      /Main:\s*Page Tables & Address Translation\s*›\s*Branch:\s*Page Fault Trap/,
+    );
+    expect(findBySemanticId("trap")).toBeDefined();
+    expect(findBySemanticId("pt")).toBeUndefined();
+
+    // Click [Return to Main] -> sends RETURN_FROM_BRANCH and restores Main Canvas verbatim.
+    fireEvent.click(screen.getByRole("button", { name: /return to main/i }));
+    await act(async () => {
+      ws1.receive({ type: "SESSION_STATE", snapshot: initialSnapshot });
+      await flushAsync(10);
+    });
+
+    expect(ws1.sent.some((m) => m.type === "RETURN_FROM_BRANCH")).toBe(true);
+    expect(screen.queryByTestId("branch-mode-banner")).toBeNull();
+    expect(findBySemanticId("pt")).toBeDefined();
+
+    // Complete Objective 1 -> Objective Complete banner appears -> click Continue to Objective 2.
+    const obj1DoneSnapshot = makeSnapshot({
+      session_id: "sess-en-1",
+      mode: "objective_complete",
+      completed_objective_numbers: [1],
+    });
+    await act(async () => {
+      ws1.receive({ type: "TURN_STARTED", turn_id: "turn-3" });
+      ws1.receive({
+        type: "TURN_DONE",
+        turn_id: "turn-3",
+        committed_beat_count: 1,
+        objective_complete: true,
+      });
+      ws1.receive({ type: "SESSION_STATE", snapshot: obj1DoneSnapshot });
+      await flushAsync();
+    });
+
+    expect(screen.getByTestId("objective-complete-banner")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /continue to objective 2/i }));
+
+    expect(
+      ws1.sent.some(
+        (m) => m.type === "START_OBJECTIVE" && m.objective_index === 1,
+      ),
+    ).toBe(true);
+
+    const obj2Snapshot = makeSnapshot({
+      session_id: "sess-en-1",
+      mode: "main",
+      current_objective_index: 1,
+      current_objective_number: 2,
+      current_objective_title: "TLB Caching",
+      completed_objective_numbers: [1],
+    });
+    await act(async () => {
+      ws1.receive({ type: "SESSION_STATE", snapshot: obj2Snapshot });
+      await flushAsync();
+    });
+
+    expect(screen.getByText(/Obj 1 ✓/)).toBeInTheDocument();
+    expect(screen.getByText(/Obj 2 ●/)).toBeInTheDocument();
+
+    // Click Switch Lang & Resume (EN -> ar-EG).
+    fireEvent.click(screen.getByRole("button", { name: /switch lang/i }));
+
+    const endMsg = ws1.sent.find((m) => m.type === "END_SESSION");
+    expect(endMsg).toMatchObject({
+      type: "END_SESSION",
+      switch_to_language: "ar-EG",
+    });
+
+    await act(async () => {
+      ws1.receive({
+        type: "HANDOFF_WRITTEN",
+        handoff: {
+          ...sampleHandoff,
+          handoff_filename: "2026-12-26-vm-lang-switch.md",
+        },
+        switch_to_language: "ar-EG",
+      });
+      await flushAsync(12);
+    });
+
+    await waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(2);
+    });
+    expect(resumePayloads).toEqual([
+      {
+        handoff_filename: "2026-12-26-vm-lang-switch.md",
+        override_language: "ar-EG",
+      },
+    ]);
+
+    const ws2 = FakeWebSocket.instances[1]!;
+    await act(async () => {
+      ws2.triggerOpen();
+      ws2.receive({ type: "SESSION_STATE", snapshot: arabicSnapshot });
+      ws2.receive({ type: "TURN_STARTED", turn_id: "turn-ar-1" });
+      ws2.receive({
+        type: "BEAT_ACTIONS",
+        turn_id: "turn-ar-1",
+        beat_id: "b-ar-1",
+        beat: {
+          beat_id: "b-ar-1",
+          speech_text: "الـ `TLB` بيخزن آخر ترجمات للـ `Page Table` بسرعة.",
+          pause_ms: 0,
+          actions: [
+            { type: "add_node", id: "tlb", kind: "box", label: "TLB", zone: "center" },
+          ],
+        },
+      });
+      ws2.receive({ type: "BEAT_DONE", turn_id: "turn-ar-1", beat_id: "b-ar-1" });
+      await flushAsync(12);
+    });
+
+    expect(screen.getByTestId("session-language-badge")).toHaveTextContent("ar-EG");
+    const captionEl = screen.getByTestId("live-caption");
+    expect(captionEl).toHaveAttribute("dir", "rtl");
+    const codeSpans = captionEl.querySelectorAll("code");
+    expect(codeSpans.length).toBeGreaterThanOrEqual(2);
+    expect(codeSpans[0]).toHaveAttribute("dir", "ltr");
+    expect(codeSpans[0]).toHaveTextContent("TLB");
+  });
+
+  it("switching_back_to_whiteboard_tab_preserves_phase_3_sandbox", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/health" && method === "GET") {
+        return Promise.resolve(jsonResponse(healthyResponse));
+      }
+      if (url === "/api/sessions" && method === "GET") {
+        return Promise.resolve(jsonResponse([]));
+      }
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([]));
+      }
+      if (url === "/api/sessions" && method === "POST") {
+        return Promise.resolve(jsonResponse(makeSnapshot()));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    usePrepStore.setState({
+      activeView: "whiteboard",
+      activeLesson: {
+        slug: "virtual-memory-basics",
+        title: "Virtual Memory Basics",
+        language: "en",
+      },
+    });
+
+    render(<App />);
+
+    // With activeLesson set, TutorView is active (no sandbox toolbar).
+    await waitFor(() => {
+      expect(screen.queryByTestId("sandbox-toolbar")).toBeNull();
+    });
+
+    // Clicking Whiteboard tab clears activeLesson and restores Phase 3 Sandbox.
+    fireEvent.click(screen.getByRole("tab", { name: /^whiteboard$/i }));
+
+    expect(usePrepStore.getState().activeLesson).toBeNull();
+    expect(usePrepStore.getState().activeView).toBe("whiteboard");
+    expect(await screen.findByTestId("sandbox-toolbar")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /test draw/i })).toBeInTheDocument();
+  });
+});
