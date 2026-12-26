@@ -113,7 +113,10 @@ class CreateSessionRequest(BaseModel):
 
 
 class ResumeSessionRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     handoff_filename: str = Field(min_length=1)
-    language: SessionLanguage | None = None
+    override_language: SessionLanguage | None = Field(
+        default=None,
+        validation_alias=AliasChoices("override_language", "language"),
+    )

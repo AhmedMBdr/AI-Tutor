@@ -17,9 +17,15 @@ from app.session.prompts import (
     build_turn_instruction,
     classify_user_utterance,
 )
+from app.session.turn_runner import (
+    IncrementalBeatExtractor,
+    TurnEventEmitter,
+    TurnRunner,
+)
 
 __all__ = [
     "HANDOFF_THRESHOLD_RATIO",
+    "IncrementalBeatExtractor",
     "MAX_ACTIVE_PROMPT_TOKENS",
     "MAX_ROLLING_TURNS",
     "MIN_TARGET_BUDGET_TOKENS",
@@ -27,6 +33,8 @@ __all__ = [
     "PromptBudgetReport",
     "SessionOrchestrator",
     "SessionRegistry",
+    "TurnEventEmitter",
+    "TurnRunner",
     "assemble_live_prompt",
     "build_live_system_prompt",
     "build_turn_instruction",
