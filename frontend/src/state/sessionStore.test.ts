@@ -839,6 +839,81 @@ describe("sessionStore", () => {
     }
   });
 
+  it("replayLastBeat() flushes pendingAutoNextBeat and sends NEXT_BEAT after replaying a paused non-final turn", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: MockWebSocket[] = [];
+      const engine = new WhiteboardLayoutEngine();
+      const realAudioPlayer = new TutorAudioPlayer({ muted: true });
+
+      const useStore = createSessionStore({
+        engine,
+        audioPlayer: realAudioPlayer,
+        createWebSocket: (url) => {
+          const ws = new MockWebSocket(url);
+          sockets.push(ws);
+          return ws;
+        },
+        api: {
+          createSession: vi.fn(async () => makeSnapshot()),
+          resumeSession: vi.fn(),
+          listSessionHandoffs: vi.fn(async () => []),
+          fetchSession: vi.fn(async () => makeSnapshot()),
+          buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+          saveBoard: vi.fn(),
+        },
+      });
+
+      await useStore.getState().startNewSession("os-paging", "en");
+      const ws = sockets[0]!;
+      ws.triggerOpen();
+      ws.receive({ type: "SESSION_STATE", snapshot: makeSnapshot() });
+
+      // Non-final turn completes while paused -> sets pendingAutoNextBeat without sending NEXT_BEAT.
+      ws.receive({ type: "TURN_STARTED", turn_id: "t1" });
+      ws.receive({
+        type: "BEAT_ACTIONS",
+        turn_id: "t1",
+        beat_id: "b1",
+        beat: {
+          beat_id: "b1",
+          speech_text: "First beat before pause.",
+          pause_ms: 0,
+          actions: [{ type: "add_node", id: "n1", kind: "box", label: "Step 1" }],
+        },
+      });
+      ws.receive({ type: "BEAT_DONE", turn_id: "t1", beat_id: "b1" });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(useStore.getState().hasReplayableBeat).toBe(true);
+
+      // Pause before TURN_DONE arrives so maybeFinishTurn parks pendingAutoNextBeat = true.
+      useStore.getState().togglePause();
+      expect(useStore.getState().isPaused).toBe(true);
+
+      ws.receive({
+        type: "TURN_DONE",
+        turn_id: "t1",
+        committed_beat_count: 1,
+        objective_complete: false,
+      });
+      expect(useStore.getState().activeTurnId).toBeNull();
+      expect(ws.sent.filter((m) => m.type === "NEXT_BEAT")).toHaveLength(0);
+
+      // Replay while paused -> replays beat, then automatically flushes NEXT_BEAT once replay finishes.
+      const replayPromise = useStore.getState().replayLastBeat();
+      expect(useStore.getState().isPaused).toBe(false);
+      expect(ws.sent.filter((m) => m.type === "NEXT_BEAT")).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(2000);
+      await replayPromise;
+
+      expect(ws.sent.filter((m) => m.type === "NEXT_BEAT")).toHaveLength(1);
+      expect(useStore.getState().status).toBe("thinking");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("replayLastBeat() is guarded during an active live turn so workQueue never wedges", async () => {
     const sockets: MockWebSocket[] = [];
     const board = createMockBoardApi();

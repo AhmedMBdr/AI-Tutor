@@ -933,7 +933,20 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         set({ status: "speaking" });
         const result = await audioPlayer.replayLastBeat();
         if (!result.aborted && !get().activeTurnId) {
-          set({ status: get().isPaused ? "paused" : "idle" });
+          const state = get();
+          if (
+            !state.isPaused &&
+            pendingAutoNextBeat &&
+            state.wsConnected &&
+            state.snapshot?.mode !== "ended" &&
+            state.snapshot?.mode !== "objective_complete"
+          ) {
+            pendingAutoNextBeat = false;
+            set({ status: "thinking" });
+            sendWs({ type: "NEXT_BEAT" });
+            return;
+          }
+          set({ status: state.isPaused ? "paused" : "idle" });
         }
       },
 
