@@ -51,6 +51,7 @@ function createSampleBox(): SemanticElementSkeleton {
 export default function App() {
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const engineRef = useRef<WhiteboardLayoutEngine | null>(null);
+  const runIdRef = useRef(0);
   if (!engineRef.current) {
     engineRef.current = new WhiteboardLayoutEngine();
   }
@@ -99,21 +100,29 @@ export default function App() {
   const totalBeats = currentLesson.turn.beats.length;
 
   const handleResetSandbox = useCallback(() => {
-    engineRef.current?.reset();
+    runIdRef.current += 1;
+    setStepping(false);
+    // Replace engine instance so an in-flight applyBeat cannot mutate the new board state.
+    engineRef.current = new WhiteboardLayoutEngine({ equationMode });
     apiRef.current?.updateScene({ elements: [] });
     setBeatIndex(0);
     setActiveBranchTitle(null);
     setBoardSaveNotice(null);
-  }, []);
+  }, [equationMode]);
 
-  const handleDemoChange = useCallback((nextId: MockLessonId) => {
-    setDemoId(nextId);
-    engineRef.current?.reset();
-    apiRef.current?.updateScene({ elements: [] });
-    setBeatIndex(0);
-    setActiveBranchTitle(null);
-    setBoardSaveNotice(null);
-  }, []);
+  const handleDemoChange = useCallback(
+    (nextId: MockLessonId) => {
+      runIdRef.current += 1;
+      setStepping(false);
+      setDemoId(nextId);
+      engineRef.current = new WhiteboardLayoutEngine({ equationMode });
+      apiRef.current?.updateScene({ elements: [] });
+      setBeatIndex(0);
+      setActiveBranchTitle(null);
+      setBoardSaveNotice(null);
+    },
+    [equationMode],
+  );
 
   const handleNextBeat = useCallback(async () => {
     const api = apiRef.current;
@@ -125,9 +134,13 @@ export default function App() {
     if (beatIndex >= beats.length) {
       return;
     }
+    const runId = runIdRef.current;
     setStepping(true);
     try {
       const result = await engine.applyBeat(beats[beatIndex]);
+      if (runId !== runIdRef.current) {
+        return;
+      }
       if (result.filesToAdd.length > 0 && typeof api.addFiles === "function") {
         api.addFiles(result.filesToAdd);
       }
@@ -142,12 +155,17 @@ export default function App() {
       setActiveBranchTitle(result.activeBranchTitle);
       setBoardSaveNotice(null);
     } catch (err) {
+      if (runId !== runIdRef.current) {
+        return;
+      }
       setBoardSaveNotice({
         text: err instanceof Error ? err.message : "Failed to apply beat",
         isError: true,
       });
     } finally {
-      setStepping(false);
+      if (runId === runIdRef.current) {
+        setStepping(false);
+      }
     }
   }, [beatIndex, demoId, stepping]);
 

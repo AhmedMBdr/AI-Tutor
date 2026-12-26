@@ -15,33 +15,86 @@ const {
   mockAddFiles,
   mockScrollToContent,
   mockConvertToExcalidrawElements,
-} = vi.hoisted(() => ({
-  mockGetSceneElements: vi.fn<() => readonly ExcalidrawElement[]>(() => []),
-  mockUpdateScene: vi.fn(),
-  mockGetAppState: vi.fn(() => ({
-    viewBackgroundColor: "#F8FCFF",
-    scrollX: 0,
-    scrollY: 0,
-    width: 1280,
-    height: 720,
-    zoom: { value: 1 },
-  })),
-  mockGetFiles: vi.fn<() => BinaryFiles>(() => ({})),
-  mockAddFiles: vi.fn(),
-  mockScrollToContent: vi.fn(),
-  mockConvertToExcalidrawElements: vi.fn(
-    (elements: Array<Record<string, unknown>>, _opts?: { regenerateIds?: boolean }) =>
-      elements.map((el) => ({
-        ...el,
-        id: el.id ?? "generated-id",
-        isDeleted: false,
-        customData: el.customData,
-      })) as unknown as ExcalidrawElement[],
-  ),
-}));
+  mockSerializeAsJSON,
+  mockRestore,
+  excalidrawExportsState,
+} = vi.hoisted(() => {
+  const serializeFn = vi.fn(
+    (
+      elements: readonly ExcalidrawElement[],
+      appState: Record<string, unknown>,
+      files: BinaryFiles,
+      _type: string,
+    ) =>
+      JSON.stringify({
+        type: "excalidraw",
+        version: 2,
+        source: "https://excalidraw.com",
+        elements,
+        appState: { viewBackgroundColor: appState.viewBackgroundColor ?? "#ffffff" },
+        files,
+      }),
+  );
+  const restoreFn = vi.fn(
+    (
+      data: {
+        elements?: ExcalidrawElement[];
+        appState?: Record<string, unknown>;
+        files?: BinaryFiles;
+      },
+      _localAppState: unknown,
+      _localElements: unknown,
+    ) => ({
+      // Simulate Excalidraw restore normalizing elements and stripping customData + omitting files
+      elements: (data.elements ?? []).map((el) => {
+        const copy = { ...el } as Record<string, unknown>;
+        delete copy.customData;
+        return { ...copy, version: 3 } as unknown as ExcalidrawElement;
+      }),
+      appState: { ...(data.appState ?? {}), gridSize: null },
+      files: {} as BinaryFiles,
+    }),
+  );
+
+  return {
+    mockGetSceneElements: vi.fn<() => readonly ExcalidrawElement[]>(() => []),
+    mockUpdateScene: vi.fn(),
+    mockGetAppState: vi.fn(() => ({
+      viewBackgroundColor: "#F8FCFF",
+      scrollX: 0,
+      scrollY: 0,
+      width: 1280,
+      height: 720,
+      zoom: { value: 1 },
+    })),
+    mockGetFiles: vi.fn<() => BinaryFiles>(() => ({})),
+    mockAddFiles: vi.fn(),
+    mockScrollToContent: vi.fn(),
+    mockConvertToExcalidrawElements: vi.fn(
+      (elements: Array<Record<string, unknown>>, _opts?: { regenerateIds?: boolean }) =>
+        elements.map((el) => ({
+          ...el,
+          id: el.id ?? "generated-id",
+          isDeleted: false,
+          customData: el.customData,
+        })) as unknown as ExcalidrawElement[],
+    ),
+    mockSerializeAsJSON: serializeFn,
+    mockRestore: restoreFn,
+    excalidrawExportsState: {
+      enablePrimary: true,
+    },
+  };
+});
 
 vi.mock("@excalidraw/excalidraw", () => ({
   convertToExcalidrawElements: mockConvertToExcalidrawElements,
+  get serializeAsJSON() {
+    return excalidrawExportsState.enablePrimary ? mockSerializeAsJSON : undefined;
+  },
+  get restore() {
+    return excalidrawExportsState.enablePrimary ? mockRestore : undefined;
+  },
   Excalidraw: ({
     excalidrawAPI,
   }: {
@@ -69,6 +122,7 @@ vi.mock("@excalidraw/excalidraw", () => ({
 }));
 
 import App from "../App";
+import { WhiteboardLayoutEngine, type LayoutApplyResult } from "./layoutEngine";
 import {
   restoreBoardFromExcalidraw,
   serializeBoardToExcalidraw,
@@ -142,7 +196,12 @@ const baseSettings: AppSettings = {
 };
 
 describe("sceneSerializer", () => {
-  it("serializes elements, appState, and SVG files preserving customData and standard Excalidraw fields", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    excalidrawExportsState.enablePrimary = true;
+  });
+
+  it("uses primary serializeAsJSON path, stamps local-ai-tutor source, preserves customData and SVG files", () => {
     const elements = [
       {
         id: "eq_1",
@@ -159,6 +218,15 @@ describe("sceneSerializer", () => {
           kind: "equation",
         },
       },
+      {
+        id: "deleted_1",
+        type: "rectangle",
+        x: 0,
+        y: 0,
+        width: 50,
+        height: 50,
+        isDeleted: true,
+      },
     ] as unknown as ExcalidrawElement[];
 
     const svgFile: BinaryFileData = {
@@ -170,22 +238,26 @@ describe("sceneSerializer", () => {
 
     const payload = serializeBoardToExcalidraw(
       elements,
-      { viewBackgroundColor: "#F8FCFF" },
+      { viewBackgroundColor: "#F8FCFF", ephemeralFlag: true },
       { file_eq_1: svgFile },
+      { excludeDeleted: true },
     );
 
+    expect(mockSerializeAsJSON).toHaveBeenCalledTimes(1);
     expect(payload.type).toBe("excalidraw");
     expect(payload.version).toBe(2);
     expect(payload.source).toBe("local-ai-tutor");
+    expect(payload.elements).toHaveLength(1);
     expect(payload.elements[0]?.customData).toEqual({
       semanticId: "eq_1",
       label: "PA = Frame * PageSize + Offset",
       kind: "equation",
     });
+    expect(payload.appState).toEqual({ viewBackgroundColor: "#F8FCFF" });
     expect(payload.files.file_eq_1?.mimeType).toBe("image/svg+xml");
   });
 
-  it("restores from both JSON string and object payloads and throws on malformed input", () => {
+  it("uses primary restore path, re-merges customData and files even when Excalidraw restore strips them, and throws on malformed input", () => {
     const rawPayload = {
       type: "excalidraw",
       version: 2,
@@ -214,14 +286,17 @@ describe("sceneSerializer", () => {
     };
 
     const fromObj = restoreBoardFromExcalidraw(rawPayload);
+    expect(mockRestore).toHaveBeenCalledTimes(1);
     expect(fromObj.elements[0]?.customData).toEqual({
       semanticId: "node_va",
       label: "VA",
       kind: "box",
     });
+    expect(fromObj.appState.gridSize).toBeNull();
     expect(fromObj.files.f1?.mimeType).toBe("image/svg+xml");
 
     const fromStr = restoreBoardFromExcalidraw(JSON.stringify(rawPayload));
+    expect(mockRestore).toHaveBeenCalledTimes(2);
     expect(fromStr.elements).toHaveLength(1);
     expect(fromStr.elements[0]?.customData?.semanticId).toBe("node_va");
 
@@ -232,6 +307,36 @@ describe("sceneSerializer", () => {
     expect(() => restoreBoardFromExcalidraw({ type: "excalidraw", elements: "bad" })).toThrow(
       /excalidraw|elements/i,
     );
+  });
+
+  it("falls back cleanly when serializeAsJSON and restore are absent from partial mocks", () => {
+    excalidrawExportsState.enablePrimary = false;
+
+    const elements = [
+      {
+        id: "node_fallback",
+        type: "rectangle",
+        x: 10,
+        y: 20,
+        width: 100,
+        height: 50,
+        isDeleted: false,
+        customData: { semanticId: "node_fallback", label: "Fallback", kind: "box" },
+      },
+    ] as unknown as ExcalidrawElement[];
+
+    const serialized = serializeBoardToExcalidraw(
+      elements,
+      { viewBackgroundColor: "#F8FCFF" },
+      {},
+    );
+    expect(mockSerializeAsJSON).not.toHaveBeenCalled();
+    expect(serialized.source).toBe("local-ai-tutor");
+    expect(serialized.elements[0]?.customData?.semanticId).toBe("node_fallback");
+
+    const restored = restoreBoardFromExcalidraw(serialized);
+    expect(mockRestore).not.toHaveBeenCalled();
+    expect(restored.elements[0]?.customData?.semanticId).toBe("node_fallback");
   });
 });
 
@@ -349,5 +454,68 @@ describe("Phase 3 Sandbox UI in App", () => {
       expect(Array.isArray(sent.elements)).toBe(true);
       expect((sent.elements ?? []).length).toBeGreaterThan(0);
     });
+  });
+
+  it("ignores stale in-flight applyBeat resolution after Reset and re-enables Next Beat", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(validVaultHealth), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    let resolveBeat!: (value: LayoutApplyResult) => void;
+    const pendingBeat = new Promise<LayoutApplyResult>((resolve) => {
+      resolveBeat = resolve;
+    });
+    vi.spyOn(WhiteboardLayoutEngine.prototype, "applyBeat").mockReturnValueOnce(pendingBeat);
+
+    render(createElement(App));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("health-pill")).toHaveAttribute("data-status", "online");
+    });
+
+    const nextBeatBtn = screen.getByRole("button", { name: /Next Beat/i });
+    fireEvent.click(nextBeatBtn);
+    expect(nextBeatBtn).toBeDisabled();
+
+    // Reset while applyBeat is still in flight
+    fireEvent.click(screen.getByRole("button", { name: /^Reset$/i }));
+    expect(nextBeatBtn).not.toBeDisabled();
+    expect(nextBeatBtn).toHaveTextContent("Next Beat (0/3)");
+    expect(mockUpdateScene).toHaveBeenLastCalledWith({ elements: [] });
+    const callsAfterReset = mockUpdateScene.mock.calls.length;
+
+    // Now resolve the stale promise from before Reset
+    resolveBeat({
+      elements: [
+        {
+          id: "stale_node",
+          type: "rectangle",
+          x: 0,
+          y: 0,
+          width: 100,
+          height: 50,
+          isDeleted: false,
+        } as unknown as ExcalidrawElement,
+      ],
+      newElements: [],
+      filesToAdd: [],
+      replaceScene: false,
+      branchStack: [],
+      activeBranchTitle: null,
+      warnings: [],
+    });
+
+    // Flush microtasks and confirm stale beat was ignored
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mockUpdateScene).toHaveBeenCalledTimes(callsAfterReset);
+    expect(screen.getByRole("button", { name: /Next Beat/i })).toHaveTextContent(
+      "Next Beat (0/3)",
+    );
+    expect(screen.getByRole("button", { name: /Next Beat/i })).not.toBeDisabled();
   });
 });
