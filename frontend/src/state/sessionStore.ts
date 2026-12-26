@@ -14,12 +14,14 @@ import type {
   BranchRecord,
   ClientWsMessage,
   LessonTrackItem,
+  MicMode,
   PlaybackSpeed,
   ServerWsMessage,
   SessionHandoffMeta,
   SessionLanguage,
   SessionStateSnapshot,
   TutorPlaybackStatus,
+  VoiceCaptureSource,
 } from "../types/session";
 import type { EquationRenderMode } from "../types/system";
 import {
@@ -37,6 +39,47 @@ import {
 
 const MAX_TRACK_ITEMS = 80;
 const WS_OPEN = 1;
+const MIC_MODE_STORAGE_KEY = "tutor.micMode";
+
+function readPersistedMicMode(): MicMode {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return localStorage.getItem(MIC_MODE_STORAGE_KEY) === "auto-vad"
+        ? "auto-vad"
+        : "off";
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+  return "off";
+}
+
+function writePersistedMicMode(mode: MicMode): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(MIC_MODE_STORAGE_KEY, mode);
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+function isSamePointedElement(
+  a: PointedElement | null,
+  b: PointedElement | null,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  return (
+    a.semanticId === b.semanticId &&
+    a.label === b.label &&
+    a.kind === b.kind
+  );
+}
 
 export interface WebSocketLike {
   readyState: number;
@@ -77,6 +120,9 @@ export interface SessionStoreState {
   isPaused: boolean;
   playbackSpeed: PlaybackSpeed;
   isMuted: boolean;
+  micMode: MicMode;
+  activeVoiceCapture: VoiceCaptureSource;
+  latchedPointedElement: PointedElement | null;
   equationMode: EquationRenderMode;
   pointedElement: PointedElement | null;
   currentCaption: string;
@@ -93,6 +139,10 @@ export interface SessionStoreState {
   attachBoardApi: (api: ExcalidrawImperativeAPI | null) => void;
   setPointedElement: (el: PointedElement | null) => void;
   setEquationMode: (mode: EquationRenderMode) => void;
+  setMicMode: (mode: MicMode) => void;
+  beginVoiceBargeIn: (source: "vad" | "ptt") => void;
+  completeVoiceBargeIn: (audioB64: string, filename?: string) => void;
+  cancelVoiceCapture: (errorMessage?: string | null) => void;
   clearLastError: () => void;
 
   startNewSession: (
@@ -496,8 +546,25 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           return;
         }
 
+        case "VOICE_TRANSCRIPT": {
+          const text = msg.text.trim();
+          if (text) {
+            pushTrackItem(set, {
+              kind: "user",
+              text,
+              language: msg.language,
+              inBranch: engine.getBranchTitles().length > 0,
+            });
+          }
+          return;
+        }
+
         case "TURN_STARTED": {
           if (cancelledTurnIds.has(msg.turn_id)) {
+            return;
+          }
+          if (get().activeVoiceCapture !== null) {
+            cancelledTurnIds.add(msg.turn_id);
             return;
           }
           turnDonePending = null;
@@ -655,11 +722,58 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
             });
             return;
           }
+          if (msg.code === "stt_not_installed") {
+            if (get().activeTurnId !== null) {
+              cancelLocalTurn(true);
+            }
+            writePersistedMicMode("off");
+            const hintMessage = /install|download/i.test(msg.message)
+              ? msg.message
+              : `${msg.message} (Install the local faster-whisper model or use text input.)`;
+            set({
+              micMode: "off",
+              activeVoiceCapture: null,
+              latchedPointedElement: null,
+              activeTurnId: null,
+              lastError: hintMessage,
+              status:
+                msg.recoverable === false
+                  ? "error"
+                  : get().isPaused
+                    ? "paused"
+                    : "idle",
+            });
+            return;
+          }
+          if (
+            msg.code === "empty_transcript" ||
+            msg.code === "invalid_audio" ||
+            msg.code === "stt_unavailable"
+          ) {
+            if (get().activeTurnId !== null) {
+              cancelLocalTurn(true);
+            }
+            set({
+              activeVoiceCapture: null,
+              latchedPointedElement: null,
+              activeTurnId: null,
+              lastError: msg.message,
+              status:
+                msg.recoverable === false
+                  ? "error"
+                  : get().isPaused
+                    ? "paused"
+                    : "idle",
+            });
+            return;
+          }
           const hadActiveTurn = get().activeTurnId !== null;
           if (hadActiveTurn) {
             cancelLocalTurn(true);
           }
           set({
+            activeVoiceCapture: null,
+            latchedPointedElement: null,
             lastError: msg.message,
             activeTurnId: null,
             status: msg.recoverable === false || hadActiveTurn ? "error" : "idle",
@@ -710,7 +824,12 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           return;
         }
         ws = null;
-        set({ wsConnected: false });
+        set((state) => ({
+          wsConnected: false,
+          activeVoiceCapture: null,
+          latchedPointedElement: null,
+          status: state.activeVoiceCapture !== null ? "idle" : state.status,
+        }));
         if (pendingLanguageSwitch) {
           const pending = pendingLanguageSwitch;
           pendingLanguageSwitch = null;
@@ -734,6 +853,9 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       isPaused: false,
       playbackSpeed: audioPlayer.getPlaybackRate(),
       isMuted: audioPlayer.isMuted(),
+      micMode: readPersistedMicMode(),
+      activeVoiceCapture: null,
+      latchedPointedElement: null,
       equationMode: engine.getEquationMode(),
       pointedElement: null,
       currentCaption: "",
@@ -761,6 +883,119 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         set({ equationMode: mode });
       },
 
+      setMicMode: (mode) => {
+        writePersistedMicMode(mode);
+        set((state) => {
+          if (mode === "off" && state.activeVoiceCapture === "vad") {
+            return {
+              micMode: mode,
+              activeVoiceCapture: null,
+              latchedPointedElement: null,
+              status: state.status === "listening" ? "idle" : state.status,
+            };
+          }
+          return { micMode: mode };
+        });
+      },
+
+      beginVoiceBargeIn: (source) => {
+        if (get().activeVoiceCapture === source && get().status === "listening") {
+          return;
+        }
+        const latchedPointedElement =
+          get().pointedElement ?? get().latchedPointedElement;
+
+        cancelLocalTurn(true);
+        set({
+          activeVoiceCapture: source,
+          latchedPointedElement,
+          status: "listening",
+          isPaused: false,
+          lastError: null,
+        });
+
+        sendWs({ type: "CANCEL_TURN" });
+        const activeCanvasIds = engine.getNodes().map((n) => n.semanticId);
+        const boardSummary = getVisibleBoardSummary(engine.getElements(), {
+          pointed: latchedPointedElement,
+        });
+        sendWs({
+          type: "COMMITTED_BOARD_SYNC",
+          active_canvas_ids: activeCanvasIds,
+          board_summary: boardSummary,
+        });
+      },
+
+      completeVoiceBargeIn: (audioB64, filename = "speech.wav") => {
+        const trimmedAudio = audioB64.trim();
+        if (!trimmedAudio) {
+          get().cancelVoiceCapture(null);
+          return;
+        }
+        const speechStartPointed = get().latchedPointedElement;
+        const pointed = get().pointedElement ?? speechStartPointed;
+
+        if (get().activeTurnId !== null || draining || workQueue.length > 0) {
+          cancelLocalTurn(true);
+          sendWs({ type: "CANCEL_TURN" });
+        }
+
+        if (!isSamePointedElement(pointed, speechStartPointed)) {
+          const activeCanvasIds = engine.getNodes().map((n) => n.semanticId);
+          const boardSummary = getVisibleBoardSummary(engine.getElements(), {
+            pointed,
+          });
+          sendWs({
+            type: "COMMITTED_BOARD_SYNC",
+            active_canvas_ids: activeCanvasIds,
+            board_summary: boardSummary,
+          });
+        }
+
+        set({
+          activeVoiceCapture: null,
+          latchedPointedElement: null,
+          status: "thinking",
+          isPaused: false,
+          lastError: null,
+        });
+        audioPlayer.resume();
+
+        sendWs({
+          type: "USER_VOICE_AUDIO",
+          audio_b64: trimmedAudio,
+          filename,
+          pointed_element: pointed
+            ? {
+                semantic_id: pointed.semanticId,
+                label: pointed.label,
+                kind: pointed.kind,
+              }
+            : null,
+        });
+      },
+
+      cancelVoiceCapture: (errorMessage) => {
+        set((state) => ({
+          activeVoiceCapture: null,
+          latchedPointedElement: null,
+          status:
+            state.status === "error"
+              ? "error"
+              : state.isPaused
+                ? "paused"
+                : state.activeBeatId
+                  ? "speaking"
+                  : state.activeTurnId
+                    ? "thinking"
+                    : "idle",
+          lastError:
+            typeof errorMessage === "string" && errorMessage.length > 0
+              ? errorMessage
+              : state.lastError,
+        }));
+      },
+
       clearLastError: () => set({ lastError: null }),
 
       startNewSession: async (slug, language, objectiveIndex) => {
@@ -778,6 +1013,8 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           activeBranchTitle: null,
           status: "idle",
           isPaused: false,
+          activeVoiceCapture: null,
+          latchedPointedElement: null,
           wsConnected: false,
         });
 
@@ -810,6 +1047,8 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           activeBranchTitle: null,
           status: "idle",
           isPaused: false,
+          activeVoiceCapture: null,
+          latchedPointedElement: null,
           wsConnected: false,
         });
 
@@ -845,7 +1084,13 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           syncEngineToBoard();
           syncBranchState();
         }
-        set({ status: "thinking", isPaused: false, lastError: null });
+        set({
+          activeVoiceCapture: null,
+          latchedPointedElement: null,
+          status: "thinking",
+          isPaused: false,
+          lastError: null,
+        });
         sendWs({
           type: "START_OBJECTIVE",
           objective_index: objectiveIndex,
@@ -894,7 +1139,13 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           inBranch: engine.getBranchTitles().length > 0,
         });
 
-        set({ status: "thinking", isPaused: false, lastError: null });
+        set({
+          activeVoiceCapture: null,
+          latchedPointedElement: null,
+          status: "thinking",
+          isPaused: false,
+          lastError: null,
+        });
         audioPlayer.resume();
 
         sendWs({
@@ -919,7 +1170,11 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         if (engine.getBranchTitles().length > 0) {
           void applyBranchCloseIdempotent();
         }
-        set({ status: "idle" });
+        set({
+          activeVoiceCapture: null,
+          latchedPointedElement: null,
+          status: "idle",
+        });
         sendWs({ type: "RETURN_FROM_BRANCH" });
       },
 
@@ -1039,7 +1294,12 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           });
         }
         closeActiveSocket();
-        set({ wsConnected: false, status: "idle" });
+        set({
+          wsConnected: false,
+          activeVoiceCapture: null,
+          latchedPointedElement: null,
+          status: "idle",
+        });
       },
 
       leaveSession: () => {
@@ -1055,6 +1315,8 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           wsConnected: false,
           status: "idle",
           isPaused: false,
+          activeVoiceCapture: null,
+          latchedPointedElement: null,
           pointedElement: null,
           currentCaption: "",
           activeBeatId: null,

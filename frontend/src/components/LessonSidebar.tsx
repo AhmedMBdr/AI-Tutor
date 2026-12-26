@@ -1,7 +1,9 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  Mic,
+  MicOff,
   Pause,
   Play,
   RotateCcw,
@@ -9,6 +11,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import type { VoiceTutorControls } from "../hooks/useVoiceTutor";
 import { useSessionStore } from "../state/sessionStore";
 import type {
   LessonTrackItem,
@@ -183,9 +186,14 @@ function renderTrackItem(item: LessonTrackItem) {
   );
 }
 
-export function LessonSidebar() {
+export interface LessonSidebarProps {
+  voice?: VoiceTutorControls;
+}
+
+export function LessonSidebar({ voice }: LessonSidebarProps = {}) {
   const [collapsed, setCollapsed] = useState(false);
   const [inputText, setInputText] = useState("");
+  const pointerHoldingPttRef = useRef(false);
 
   const snapshot = useSessionStore((s) => s.snapshot);
   const wsConnected = useSessionStore((s) => s.wsConnected);
@@ -193,6 +201,8 @@ export function LessonSidebar() {
   const isPaused = useSessionStore((s) => s.isPaused);
   const playbackSpeed = useSessionStore((s) => s.playbackSpeed);
   const isMuted = useSessionStore((s) => s.isMuted);
+  const storeMicMode = useSessionStore((s) => s.micMode);
+  const storeActiveVoiceCapture = useSessionStore((s) => s.activeVoiceCapture);
   const currentCaption = useSessionStore((s) => s.currentCaption);
   const activeTurnId = useSessionStore((s) => s.activeTurnId);
   const lessonTrack = useSessionStore((s) => s.lessonTrack);
@@ -202,9 +212,44 @@ export function LessonSidebar() {
   const togglePause = useSessionStore((s) => s.togglePause);
   const setPlaybackSpeed = useSessionStore((s) => s.setPlaybackSpeed);
   const toggleMute = useSessionStore((s) => s.toggleMute);
+  const setMicMode = useSessionStore((s) => s.setMicMode);
   const replayLastBeat = useSessionStore((s) => s.replayLastBeat);
   const requestRedrawSimpler = useSessionStore((s) => s.requestRedrawSimpler);
   const interruptAndSendText = useSessionStore((s) => s.interruptAndSendText);
+
+  const micMode = voice?.micMode ?? storeMicMode;
+  const isVoiceInitializing = voice?.isVoiceInitializing ?? false;
+  const activeVoiceCapture = voice?.activeVoiceCapture ?? storeActiveVoiceCapture;
+  const isAutoVad = micMode === "auto-vad";
+  const isPttActive = activeVoiceCapture === "ptt";
+
+  const handleToggleAutoVad = () => {
+    if (isVoiceInitializing) {
+      return;
+    }
+    if (voice) {
+      voice.toggleAutoVad();
+    } else {
+      setMicMode(isAutoVad ? "off" : "auto-vad");
+    }
+  };
+
+  const handlePttPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!wsConnected) {
+      return;
+    }
+    e.preventDefault();
+    pointerHoldingPttRef.current = true;
+    voice?.startPttPress();
+  };
+
+  const handlePttPointerEnd = () => {
+    if (!pointerHoldingPttRef.current) {
+      return;
+    }
+    pointerHoldingPttRef.current = false;
+    voice?.endPttPress();
+  };
 
   const meta = statusMeta(status);
   const captionRtl = isRtlText(currentCaption, snapshot?.language);
@@ -269,6 +314,33 @@ export function LessonSidebar() {
             backgroundColor: meta.color,
           }}
         />
+
+        <button
+          type="button"
+          onClick={handleToggleAutoVad}
+          disabled={isVoiceInitializing}
+          aria-label={isAutoVad ? "Disable Auto-VAD" : "Enable Auto-VAD"}
+          title={isAutoVad ? "Disable Auto-VAD" : "Enable Auto-VAD"}
+          aria-pressed={isAutoVad}
+          style={{
+            width: "30px",
+            height: "30px",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: "6px",
+            border: isAutoVad
+              ? "1px solid var(--state-listening)"
+              : "1px solid var(--border-subtle)",
+            backgroundColor: isAutoVad
+              ? "rgba(34, 197, 94, 0.14)"
+              : "var(--bg-elevated)",
+            color: isAutoVad ? "var(--state-listening)" : "var(--text-secondary)",
+            cursor: isVoiceInitializing ? "wait" : "pointer",
+          }}
+        >
+          {isAutoVad ? <Mic size={14} /> : <MicOff size={14} />}
+        </button>
 
         <button
           type="button"
@@ -367,19 +439,39 @@ export function LessonSidebar() {
           </div>
 
           <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-            <span
+            <button
+              type="button"
+              data-testid="mic-auto-vad-toggle"
+              aria-pressed={isAutoVad}
+              disabled={isVoiceInitializing}
+              onClick={handleToggleAutoVad}
               style={{
-                fontSize: "11px",
-                fontWeight: 500,
-                padding: "2px 7px",
+                height: "24px",
+                padding: "0 8px",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
                 borderRadius: "999px",
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-secondary)",
+                backgroundColor: isAutoVad
+                  ? "rgba(34, 197, 94, 0.14)"
+                  : "var(--bg-elevated)",
+                border: isAutoVad
+                  ? "1px solid var(--state-listening)"
+                  : "1px solid var(--border-subtle)",
+                color: isAutoVad ? "var(--text-primary)" : "var(--text-secondary)",
+                fontFamily: "var(--font-sans)",
+                fontSize: "11.5px",
+                fontWeight: 500,
+                cursor: isVoiceInitializing ? "wait" : "pointer",
               }}
             >
-              Mic: Phase 5
-            </span>
+              {isAutoVad ? <Mic size={12} /> : <MicOff size={12} />}
+              {isVoiceInitializing
+                ? "Mic: Loading..."
+                : isAutoVad
+                  ? "Mic: Auto-VAD"
+                  : "Mic: Off"}
+            </button>
             <button
               type="button"
               onClick={() => setCollapsed(true)}
@@ -404,6 +496,43 @@ export function LessonSidebar() {
         </div>
 
         <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+          <button
+            type="button"
+            data-testid="ptt-space-button"
+            disabled={!wsConnected}
+            aria-pressed={isPttActive}
+            onPointerDown={handlePttPointerDown}
+            onPointerUp={handlePttPointerEnd}
+            onPointerCancel={handlePttPointerEnd}
+            onPointerLeave={handlePttPointerEnd}
+            style={{
+              height: "26px",
+              padding: "0 9px",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+              borderRadius: "5px",
+              border: isPttActive
+                ? "1px solid var(--state-listening)"
+                : "1px solid var(--border-subtle)",
+              backgroundColor: isPttActive
+                ? "rgba(34, 197, 94, 0.18)"
+                : "var(--bg-elevated)",
+              color: isPttActive
+                ? "var(--state-listening)"
+                : wsConnected
+                  ? "var(--text-primary)"
+                  : "var(--text-secondary)",
+              fontFamily: "var(--font-sans)",
+              fontSize: "11.5px",
+              fontWeight: 600,
+              cursor: wsConnected ? "pointer" : "not-allowed",
+              userSelect: "none",
+            }}
+          >
+            {isPttActive ? "Listening (Space)..." : "Hold Space"}
+          </button>
+
           <button
             type="button"
             onClick={togglePause}

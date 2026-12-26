@@ -7,8 +7,13 @@ export type SessionMode =
   | "idle"
   | "main"
   | "branch"
+  | "quiz"
   | "objective_complete"
   | "ended";
+
+export type MicMode = "off" | "auto-vad";
+
+export type VoiceCaptureSource = "vad" | "ptt" | null;
 
 export type TutorPlaybackStatus =
   | "idle"
@@ -25,7 +30,9 @@ export type InterruptionTrigger =
   | "redraw_simpler"
   | "branch_request"
   | "confusion"
-  | "general_question";
+  | "general_question"
+  | "quiz_hint"
+  | "quiz_finish";
 
 export type HandoffReason =
   | "context_budget_75pct"
@@ -150,6 +157,12 @@ export type ClientWsMessage =
 
 export type ServerWsMessage =
   | { type: "SESSION_STATE"; snapshot: SessionStateSnapshot }
+  | {
+      type: "VOICE_TRANSCRIPT";
+      text: string;
+      language: SessionLanguage;
+      duration_s?: number;
+    }
   | {
       type: "TURN_STARTED";
       turn_id: string;

@@ -8,6 +8,7 @@ import { useSystemStore } from "../state/systemStore";
 import type { SessionHandoffMeta, SessionLanguage } from "../types/session";
 import type { EquationRenderMode } from "../types/system";
 import { ExcalidrawBoard } from "../whiteboard/ExcalidrawBoard";
+import { useVoiceTutor } from "../hooks/useVoiceTutor";
 import { LessonSidebar } from "./LessonSidebar";
 
 function formatLangLabel(lang: SessionLanguage): string {
@@ -54,6 +55,7 @@ export function TutorView() {
 
   const startedLessonKeyRef = useRef<string | null>(null);
   const autoStartedSessionIdRef = useRef<string | null>(null);
+  const voice = useVoiceTutor();
 
   // Clean up board API & pointer state on unmount.
   useEffect(() => {
@@ -990,7 +992,7 @@ export function TutorView() {
             onPointerElementChange={setPointedElement}
           />
         </div>
-        <LessonSidebar />
+        <LessonSidebar voice={voice} />
       </div>
     </div>
   );

@@ -1303,4 +1303,223 @@ describe("sessionStore", () => {
     expect(resumeSessionMock).not.toHaveBeenCalled();
     expect(useStore.getState().sessionId).toBe("sess-2");
   });
+
+  it("voice_barge_in_halts_audio_discards_queued_beats_latches_pointer_and_renders_voice_transcript", async () => {
+    localStorage.removeItem("tutor.micMode");
+    const sockets: MockWebSocket[] = [];
+    const board = createMockBoardApi();
+    const engine = new WhiteboardLayoutEngine();
+
+    const playResolvers: Array<(res: PlayBeatResult) => void> = [];
+    const audioPlayer = {
+      enqueueChunk: vi.fn(),
+      markBeatAudioComplete: vi.fn(),
+      playBeatSpeech: vi.fn(() => {
+        const d = createDeferred<PlayBeatResult>();
+        playResolvers.push(d.resolve);
+        return d.promise;
+      }),
+      replayLastBeat: vi.fn(async () => ({ aborted: false, usedFallback: false })),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      stopAll: vi.fn(() => {
+        while (playResolvers.length > 0) {
+          playResolvers.shift()?.({ aborted: true, usedFallback: false });
+        }
+      }),
+      setPlaybackRate: vi.fn(),
+      getPlaybackRate: vi.fn(() => 1 as const),
+      setMuted: vi.fn(),
+      isMuted: vi.fn(() => false),
+      hasReplayableBeat: vi.fn(() => true),
+    } as unknown as TutorAudioPlayer;
+
+    const initialSnapshot = makeSnapshot();
+    const useStore = createSessionStore({
+      engine,
+      audioPlayer,
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => initialSnapshot),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => initialSnapshot),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    expect(useStore.getState().micMode).toBe("off");
+    useStore.getState().attachBoardApi(board.api);
+    await useStore.getState().startNewSession("os-paging", "en");
+
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+    ws.receive({ type: "SESSION_STATE", snapshot: initialSnapshot });
+
+    ws.receive({ type: "TURN_STARTED", turn_id: "t1", prompt_tokens: 1400 });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b1",
+      beat_index: 0,
+      beat: {
+        beat_id: "b1",
+        speech_text: "First beat draws VPN box.",
+        pause_ms: 200,
+        actions: [
+          {
+            type: "add_node",
+            id: "b1",
+            kind: "box",
+            label: "VPN Box",
+            zone: "left",
+          },
+        ],
+      },
+    });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b2",
+      beat_index: 1,
+      beat: {
+        beat_id: "b2",
+        speech_text: "Second beat should never draw after barge-in.",
+        pause_ms: 200,
+        actions: [
+          {
+            type: "add_node",
+            id: "b2",
+            kind: "box",
+            label: "Unplayed Beat 2",
+            zone: "right",
+          },
+        ],
+      },
+    });
+
+    await flushAsync();
+    expect(useStore.getState().status).toBe("speaking");
+    expect(engine.getNodes().map((n) => n.semanticId)).toEqual(["b1"]);
+
+    // User points at an arrow right as speech starts.
+    useStore.getState().setPointedElement({
+      semanticId: "arrow_1",
+      label: "VPN Arrow",
+      kind: "arrow",
+    });
+    ws.sent.length = 0;
+    vi.mocked(audioPlayer.stopAll).mockClear();
+
+    // Synchronous voice barge-in.
+    useStore.getState().beginVoiceBargeIn("vad");
+    expect(audioPlayer.stopAll).toHaveBeenCalledTimes(1);
+    expect(useStore.getState().status).toBe("listening");
+    expect(useStore.getState().activeVoiceCapture).toBe("vad");
+
+    await flushAsync();
+    // b2 was discarded from workQueue and never drawn.
+    expect(engine.getNodes().map((n) => n.semanticId)).toEqual(["b1"]);
+    expect(audioPlayer.playBeatSpeech).toHaveBeenCalledTimes(1);
+
+    expect(ws.sent[0]).toEqual({ type: "CANCEL_TURN" });
+    expect(ws.sent[1]).toMatchObject({
+      type: "COMMITTED_BOARD_SYNC",
+      active_canvas_ids: ["b1"],
+    });
+
+    // Cursor drifts off the arrow while user finishes speaking.
+    useStore.getState().setPointedElement(null);
+    useStore.getState().completeVoiceBargeIn("UklGRg==");
+
+    expect(useStore.getState().status).toBe("thinking");
+    expect(useStore.getState().activeVoiceCapture).toBeNull();
+    expect(useStore.getState().latchedPointedElement).toBeNull();
+
+    const voiceMsg = ws.sent.find((m) => m.type === "USER_VOICE_AUDIO");
+    expect(voiceMsg).toEqual({
+      type: "USER_VOICE_AUDIO",
+      audio_b64: "UklGRg==",
+      filename: "speech.wav",
+      pointed_element: {
+        semantic_id: "arrow_1",
+        label: "VPN Arrow",
+        kind: "arrow",
+      },
+    });
+
+    // Server emits VOICE_TRANSCRIPT before TURN_STARTED.
+    ws.receive({
+      type: "VOICE_TRANSCRIPT",
+      text: "Wait, what does that arrow mean?",
+      language: "en",
+      duration_s: 1.9,
+    });
+
+    const userItems = useStore
+      .getState()
+      .lessonTrack.filter((item) => item.kind === "user");
+    expect(userItems[userItems.length - 1]).toMatchObject({
+      kind: "user",
+      text: "Wait, what does that arrow mean?",
+      language: "en",
+    });
+
+    // Recoverable empty_transcript error returns status cleanly to "idle".
+    ws.receive({
+      type: "ERROR",
+      code: "empty_transcript",
+      message: "No speech detected in audio clip.",
+      recoverable: true,
+    });
+    expect(useStore.getState().status).toBe("idle");
+    expect(useStore.getState().lastError).toContain("No speech detected");
+  });
+
+  it("hydrates_micMode_from_localStorage_and_reverts_to_off_on_stt_not_installed", async () => {
+    localStorage.setItem("tutor.micMode", "auto-vad");
+    const sockets: MockWebSocket[] = [];
+    const useStore = createSessionStore({
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot({ language: "ar-EG" })),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot({ language: "ar-EG" })),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    expect(useStore.getState().micMode).toBe("auto-vad");
+    await useStore.getState().startNewSession("os-paging", "ar-EG");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    useStore.getState().beginVoiceBargeIn("ptt");
+    useStore.getState().completeVoiceBargeIn("UklGRg==");
+    expect(useStore.getState().status).toBe("thinking");
+
+    ws.receive({
+      type: "ERROR",
+      code: "stt_not_installed",
+      message: "Arabic STT model missing",
+      recoverable: true,
+    });
+
+    expect(useStore.getState().micMode).toBe("off");
+    expect(localStorage.getItem("tutor.micMode")).toBe("off");
+    expect(useStore.getState().status).toBe("idle");
+    expect(useStore.getState().lastError).toMatch(/install/i);
+    localStorage.removeItem("tutor.micMode");
+  });
 });

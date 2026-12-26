@@ -72,6 +72,17 @@ const {
   };
 });
 
+vi.mock("@ricky0123/vad-web", () => ({
+  MicVAD: {
+    new: vi.fn(async () => ({
+      listening: true,
+      start: vi.fn(async () => {}),
+      pause: vi.fn(async () => {}),
+      destroy: vi.fn(async () => {}),
+    })),
+  },
+}));
+
 vi.mock("@excalidraw/excalidraw", () => ({
   convertToExcalidrawElements: mockConvertToExcalidrawElements,
   Excalidraw: ({
@@ -301,6 +312,7 @@ function resetStores() {
     error: null,
   });
 
+  localStorage.removeItem("tutor.micMode");
   const s = useSessionStore.getState();
   s.engine.reset();
   useSessionStore.setState({
@@ -311,6 +323,9 @@ function resetStores() {
     isPaused: false,
     playbackSpeed: 1,
     isMuted: false,
+    micMode: "off",
+    activeVoiceCapture: null,
+    latchedPointedElement: null,
     equationMode: "unicode",
     pointedElement: null,
     currentCaption: "",
@@ -996,5 +1011,307 @@ describe("TutorView, LessonSidebar, Handoff Launcher & App integration", () => {
     const startMsgs = ws.sent.filter((m) => m.type === "START_OBJECTIVE");
     expect(startMsgs).toHaveLength(1);
     expect(useSessionStore.getState().status).toBe("thinking");
+  });
+
+  it("voice_controls_toggle_auto_vad_and_space_ptt_interrupts_active_beat_with_pointer_context", async () => {
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalAudioContext = window.AudioContext;
+
+    const getUserMediaSpy = vi.fn(async () => ({
+      getTracks: () => [{ readyState: "live", stop: vi.fn() }],
+    })) as unknown as MediaDevices["getUserMedia"];
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: getUserMediaSpy },
+    });
+
+    let activeProcessor: {
+      onaudioprocess: ((ev: { inputBuffer: { getChannelData: () => Float32Array } }) => void) | null;
+    } | null = null;
+
+    class FakeAudioContext {
+      state = "running";
+      sampleRate = 16000;
+      destination = {};
+      resume = vi.fn(async () => {});
+      close = vi.fn(async () => {
+        this.state = "closed";
+      });
+      createMediaStreamSource = vi.fn(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      createGain = vi.fn(() => ({
+        gain: { value: 1 },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      createScriptProcessor = vi.fn(() => {
+        const proc = {
+          onaudioprocess: null,
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        };
+        activeProcessor = proc;
+        return proc;
+      });
+    }
+
+    Object.defineProperty(window, "AudioContext", {
+      configurable: true,
+      value: FakeAudioContext,
+    });
+
+    let resolveBeatSpeech: ((res: { aborted: boolean; usedFallback: boolean }) => void) | null =
+      null;
+    vi.spyOn(TutorAudioPlayer.prototype, "playBeatSpeech").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveBeatSpeech = resolve;
+        }),
+    );
+    vi.spyOn(TutorAudioPlayer.prototype, "stopAll").mockImplementation(() => {
+      resolveBeatSpeech?.({ aborted: true, usedFallback: false });
+      resolveBeatSpeech = null;
+    });
+
+    const liveSnapshot = makeSnapshot({
+      session_id: "sess-voice-ui",
+      language: "en",
+      mode: "main",
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/sessions" && method === "POST") {
+        return Promise.resolve(jsonResponse(liveSnapshot));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    try {
+      usePrepStore.setState({
+        activeView: "whiteboard",
+        activeLesson: {
+          slug: "virtual-memory-basics",
+          title: "Virtual Memory Basics",
+          language: "en",
+        },
+      });
+
+      const { unmount } = render(<TutorView />);
+
+      await waitFor(() => {
+        expect(FakeWebSocket.instances).toHaveLength(1);
+      });
+      const ws = FakeWebSocket.instances[0]!;
+
+      // Default Mic: Off + Hold Space rendered without touching navigator.mediaDevices on mount!
+      expect(screen.getByTestId("mic-auto-vad-toggle")).toHaveTextContent("Mic: Off");
+      expect(screen.getByTestId("ptt-space-button")).toHaveTextContent("Hold Space");
+      expect(getUserMediaSpy).not.toHaveBeenCalled();
+
+      await act(async () => {
+        ws.triggerOpen();
+        ws.receive({ type: "SESSION_STATE", snapshot: liveSnapshot });
+        ws.receive({ type: "TURN_STARTED", turn_id: "turn-voice-1" });
+        ws.receive({
+          type: "BEAT_ACTIONS",
+          turn_id: "turn-voice-1",
+          beat_id: "b1",
+          beat: {
+            beat_id: "b1",
+            speech_text: "Virtual Page Number indexes the Page Table.",
+            pause_ms: 0,
+            actions: [
+              { type: "add_node", id: "vpn", kind: "box", label: "VPN", zone: "left" },
+              {
+                type: "add_node",
+                id: "pt",
+                kind: "box",
+                label: "Page Table",
+                zone: "center",
+              },
+              {
+                type: "connect",
+                from_id: "vpn",
+                to_id: "pt",
+                label: "Indexes",
+              },
+            ],
+          },
+        });
+        ws.receive({
+          type: "BEAT_ACTIONS",
+          turn_id: "turn-voice-1",
+          beat_id: "b2",
+          beat: {
+            beat_id: "b2",
+            speech_text: "Unplayed second beat.",
+            pause_ms: 0,
+            actions: [
+              {
+                type: "add_node",
+                id: "tlb_unplayed",
+                kind: "box",
+                label: "Unplayed TLB",
+                zone: "right",
+              },
+            ],
+          },
+        });
+        await flushAsync(12);
+      });
+
+      expect(screen.getByTestId("tutor-status-label")).toHaveTextContent("Speaking");
+      expect(getUserMediaSpy).not.toHaveBeenCalled();
+
+      // Hover the drawn arrow on the whiteboard.
+      const arrowEl = sceneState.elements.find((el) => el.type === "arrow");
+      expect(arrowEl).toBeDefined();
+      const arrowSemanticId = (
+        arrowEl!.customData as { semanticId: string }
+      ).semanticId;
+      const pts = (arrowEl as unknown as { points: [number, number][] }).points;
+      act(() => {
+        pointerHandlers.onPointerUpdate?.({
+          pointer: {
+            x: arrowEl!.x + pts[1]![0] / 2,
+            y: arrowEl!.y + pts[1]![1] / 2,
+          },
+        });
+      });
+      expect(useSessionStore.getState().pointedElement?.semanticId).toBe(
+        arrowSemanticId,
+      );
+
+      // Typing Space inside the text fallback input must NOT trigger Push-to-Talk.
+      const textInput = screen.getByLabelText("Ask the tutor");
+      textInput.focus();
+      const inputSpaceEvent = new KeyboardEvent("keydown", {
+        code: "Space",
+        key: " ",
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        textInput.dispatchEvent(inputSpaceEvent);
+      });
+      expect(inputSpaceEvent.defaultPrevented).toBe(false);
+      expect(screen.getByTestId("tutor-status-label")).toHaveTextContent("Speaking");
+      textInput.blur();
+
+      ws.sent.length = 0;
+
+      // Hold Space to barge in synchronously.
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            code: "Space",
+            key: " ",
+            repeat: false,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        await flushAsync(6);
+      });
+
+      expect(screen.getByTestId("tutor-status-label")).toHaveTextContent("Listening");
+      expect(screen.getByTestId("ptt-space-button")).toHaveTextContent(
+        "Listening (Space)...",
+      );
+      expect(ws.sent[0]).toEqual({ type: "CANCEL_TURN" });
+      expect(ws.sent[1]).toMatchObject({
+        type: "COMMITTED_BOARD_SYNC",
+        active_canvas_ids: ["vpn", "pt"],
+      });
+      expect(findBySemanticId("tlb_unplayed")).toBeUndefined();
+
+      // Feed 300ms of 16 kHz PCM into the PTT capture node, drift pointer away, then release Space.
+      const sampleChunk = new Float32Array(4800);
+      sampleChunk.fill(0.15);
+      act(() => {
+        activeProcessor?.onaudioprocess?.({
+          inputBuffer: { getChannelData: () => sampleChunk },
+        });
+        pointerHandlers.onPointerUpdate?.({ pointer: { x: 1180, y: 780 } });
+      });
+      expect(useSessionStore.getState().pointedElement).toBeNull();
+
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent("keyup", {
+            code: "Space",
+            key: " ",
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        await flushAsync(8);
+      });
+
+      const voiceMsg = ws.sent.find((m) => m.type === "USER_VOICE_AUDIO");
+      expect(voiceMsg).toBeDefined();
+      expect(voiceMsg).toMatchObject({
+        type: "USER_VOICE_AUDIO",
+        filename: "speech.wav",
+        pointed_element: {
+          semantic_id: arrowSemanticId,
+          label: "Indexes",
+          kind: "connector",
+        },
+      });
+      if (voiceMsg && voiceMsg.type === "USER_VOICE_AUDIO") {
+        expect(voiceMsg.audio_b64.startsWith("UklGR")).toBe(true);
+      }
+
+      // Incoming VOICE_TRANSCRIPT renders "You: Wait, explain this arrow" in LessonSidebar.
+      await act(async () => {
+        ws.receive({
+          type: "VOICE_TRANSCRIPT",
+          text: "Wait, explain this arrow",
+          language: "en",
+          duration_s: 1.4,
+        });
+        await flushAsync(4);
+      });
+
+      expect(screen.getByTestId("lesson-track")).toHaveTextContent(
+        "You: Wait, explain this arrow",
+      );
+
+      // Collapse sidebar and verify compact Auto-VAD toggle button renders in the 48px rail, then expand & toggle Auto-VAD pill.
+      fireEvent.click(screen.getByRole("button", { name: /collapse sidebar/i }));
+      const railMicBtn = screen.getByRole("button", { name: /enable auto-vad/i });
+      expect(railMicBtn).toBeInTheDocument();
+      fireEvent.click(railMicBtn);
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: /disable auto-vad/i }),
+        ).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole("button", { name: /expand sidebar/i }));
+      expect(screen.getByTestId("mic-auto-vad-toggle")).toHaveTextContent(
+        "Mic: Auto-VAD",
+      );
+      fireEvent.click(screen.getByTestId("mic-auto-vad-toggle"));
+      await waitFor(() => {
+        expect(screen.getByTestId("mic-auto-vad-toggle")).toHaveTextContent("Mic: Off");
+      });
+
+      unmount();
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      Object.defineProperty(window, "AudioContext", {
+        configurable: true,
+        value: originalAudioContext,
+      });
+    }
   });
 });
