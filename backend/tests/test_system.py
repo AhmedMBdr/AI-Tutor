@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 import subprocess
 import httpx
@@ -6,7 +7,12 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.config import SettingsStore
-from app.llama_manager import LlamaPortConflictError, LlamaProcessManager, build_launch_args
+from app.llama_manager import (
+    LlamaPortConflictError,
+    LlamaProcessManager,
+    build_launch_args,
+    check_llama_models,
+)
 from app.main import app
 from app.models.settings import AppSettings, ProviderSettings
 from app.api.system import get_health_http_client, get_llama_manager, get_settings_store
@@ -151,6 +157,74 @@ async def test_llama_manager_spawns_with_log_file_and_stops_cleanly(tmp_path: Pa
     assert stopped.state == "stopped"
     assert calls["terminated"] is True
     assert mgr.is_managed_running is False
+
+
+async def test_llama_manager_concurrent_start_spawns_once(tmp_path: Path):
+    s = _make_fake_assets(tmp_path)
+    state = {"spawns": 0, "terminated": False}
+
+    class FakeProc:
+        pid = 5151
+
+        def poll(self):
+            return 0 if state["terminated"] else None
+
+        def terminate(self):
+            state["terminated"] = True
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            state["terminated"] = True
+
+    def fake_popen(args, **kwargs):
+        state["spawns"] += 1
+        return FakeProc()
+
+    async def fake_health(url, **kw):
+        await asyncio.sleep(0.02)
+        return (False, [], "connection refused") if state["spawns"] == 0 else (True, ["qwen3.5-4b"], "")
+
+    mgr = LlamaProcessManager(log_dir=tmp_path, popen_factory=fake_popen, health_checker=fake_health)
+    r1, r2 = await asyncio.gather(
+        mgr.start(s, startup_timeout_s=2.0, poll_interval_s=0.01),
+        mgr.start(s, startup_timeout_s=2.0, poll_interval_s=0.01),
+    )
+    assert state["spawns"] == 1
+    assert {r1.state, r2.state} == {"started", "already_running_managed"}
+
+    stopped = await mgr.stop()
+    assert stopped.state == "stopped"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200, text="<html><body>Not llama</body></html>"),
+        httpx.Response(200, json={"status": "ok"}),
+        httpx.Response(200, json={"data": []}),
+    ],
+)
+async def test_check_llama_models_flags_non_llama_http_200_as_port_conflict(
+    tmp_path: Path, response: httpx.Response
+):
+    s = _make_fake_assets(tmp_path)
+    spawned = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: response)) as client:
+        healthy, models, detail = await check_llama_models(s.llama_server_url, client=client)
+        assert healthy is False
+        assert models == []
+        assert detail.startswith("HTTP 200")
+
+        mgr = LlamaProcessManager(
+            log_dir=tmp_path,
+            popen_factory=lambda *a, **kw: spawned.append(a),
+            health_checker=lambda url, **kw: check_llama_models(url, client=client),
+        )
+        with pytest.raises(LlamaPortConflictError):
+            await mgr.start(s)
+    assert spawned == []
 
 
 async def _async_return(val):

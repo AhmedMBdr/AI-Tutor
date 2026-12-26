@@ -44,11 +44,11 @@ async def check_llama_models(
     try:
         payload = resp.json()
     except ValueError:
-        return (False, [], "Invalid JSON from /v1/models")
+        return (False, [], "HTTP 200: Invalid JSON from /v1/models")
 
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
-        return (False, [], "Invalid /v1/models payload")
+        return (False, [], "HTTP 200: Invalid /v1/models payload")
 
     model_ids = [
         item["id"]
@@ -56,7 +56,7 @@ async def check_llama_models(
         if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]
     ]
     if not model_ids:
-        return (False, [], "No models reported by /v1/models")
+        return (False, [], "HTTP 200: No models reported by /v1/models")
 
     return (True, model_ids, "")
 
@@ -111,6 +111,7 @@ class LlamaProcessManager:
         self._proc: Any = None
         self._log_fh: IO[bytes] | None = None
         self._url = ""
+        self._lock = asyncio.Lock()
 
     @property
     def is_managed_running(self) -> bool:
@@ -134,70 +135,77 @@ class LlamaProcessManager:
         startup_timeout_s: float = 20.0,
         poll_interval_s: float = 0.25,
     ) -> LlamaActionResponse:
-        if self.is_managed_running:
-            return LlamaActionResponse(
-                state="already_running_managed",
-                pid=self.managed_pid,
-                url=self._url or settings.llama_server_url,
-            )
-
-        healthy, models, detail = await self._health_checker(settings.llama_server_url)
-        if healthy:
-            return LlamaActionResponse(
-                state="already_running_external",
-                url=settings.llama_server_url,
-                models=models,
-            )
-        if detail.startswith("HTTP "):
-            raise LlamaPortConflictError(
-                f"Port conflict at {settings.llama_server_url}: {detail}"
-            )
-
-        args = build_launch_args(settings)
-        self.log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = self.log_dir / "llama-server.log"
-        log_fh = log_path.open("ab")
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        try:
-            proc = self._popen_factory(
-                args,
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                creationflags=creationflags,
-            )
-        except Exception as exc:
-            log_fh.close()
-            raise LlamaLaunchError(f"Failed to launch llama-server: {exc}") from exc
-
-        self._proc = proc
-        self._log_fh = log_fh
-        self._url = settings.llama_server_url
-
-        deadline = time.monotonic() + startup_timeout_s
-        while True:
-            if proc.poll() is not None:
-                code = proc.returncode
-                self._proc = None
-                self._url = ""
-                self._close_log()
-                raise LlamaLaunchError(f"llama-server exited early (code {code}); see {log_path}")
-
-            ok, models, detail = await self._health_checker(settings.llama_server_url)
-            if ok:
+        async with self._lock:
+            if self.is_managed_running:
                 return LlamaActionResponse(
-                    state="started",
-                    pid=proc.pid,
+                    state="already_running_managed",
+                    pid=self.managed_pid,
+                    url=self._url or settings.llama_server_url,
+                )
+
+            healthy, models, detail = await self._health_checker(settings.llama_server_url)
+            if healthy:
+                return LlamaActionResponse(
+                    state="already_running_external",
                     url=settings.llama_server_url,
                     models=models,
                 )
-            if time.monotonic() >= deadline:
-                await self.stop()
-                raise LlamaLaunchError(
-                    f"llama-server did not become healthy within {startup_timeout_s}s ({detail}); see {log_path}"
+            if detail.startswith("HTTP "):
+                raise LlamaPortConflictError(
+                    f"Port conflict at {settings.llama_server_url}: {detail}"
                 )
-            await asyncio.sleep(poll_interval_s)
+
+            args = build_launch_args(settings)
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = self.log_dir / "llama-server.log"
+            log_fh = log_path.open("ab")
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            try:
+                proc = self._popen_factory(
+                    args,
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    creationflags=creationflags,
+                )
+            except Exception as exc:
+                log_fh.close()
+                raise LlamaLaunchError(f"Failed to launch llama-server: {exc}") from exc
+
+            self._proc = proc
+            self._log_fh = log_fh
+            self._url = settings.llama_server_url
+
+            deadline = time.monotonic() + startup_timeout_s
+            while True:
+                if proc.poll() is not None:
+                    code = proc.returncode
+                    self._proc = None
+                    self._url = ""
+                    self._close_log()
+                    raise LlamaLaunchError(
+                        f"llama-server exited early (code {code}); see {log_path}"
+                    )
+
+                ok, models, detail = await self._health_checker(settings.llama_server_url)
+                if ok:
+                    return LlamaActionResponse(
+                        state="started",
+                        pid=proc.pid,
+                        url=settings.llama_server_url,
+                        models=models,
+                    )
+                if time.monotonic() >= deadline:
+                    await self._stop_unlocked()
+                    raise LlamaLaunchError(
+                        f"llama-server did not become healthy within {startup_timeout_s}s ({detail}); see {log_path}"
+                    )
+                await asyncio.sleep(poll_interval_s)
 
     async def stop(self) -> LlamaActionResponse:
+        async with self._lock:
+            return await self._stop_unlocked()
+
+    async def _stop_unlocked(self) -> LlamaActionResponse:
         if not self.is_managed_running:
             self._proc = None
             self._url = ""
