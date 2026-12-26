@@ -3,6 +3,8 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+EquationRenderMode = Literal["unicode", "svg"]
+
 
 class ProviderSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -36,6 +38,7 @@ class AppSettings(BaseModel):
 
     obsidian_vault_path: str = ""
     default_language: Literal["en", "ar-EG"] = "en"
+    equation_render_mode: EquationRenderMode = "unicode"
     llama_server_url: str = "http://127.0.0.1:8081"
     llama_server_exe: str = r"C:\local-ai\llama\llama-server.exe"
     llama_model_path: str = r"C:\local-ai\models\qwen3.5-4b-uncensored.gguf"
@@ -97,6 +100,7 @@ class HealthResponse(BaseModel):
     stt: dict[str, AssetStatus]
     tts: dict[str, AssetStatus]
     active_providers: ActiveProvidersSummary
+    equation_render_mode: EquationRenderMode = "unicode"
 
 
 class LlamaActionResponse(BaseModel):

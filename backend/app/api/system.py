@@ -129,6 +129,7 @@ async def get_health(
         stt=_check_stt(settings),
         tts=_check_tts(settings),
         active_providers=registry.describe_active(),
+        equation_render_mode=settings.equation_render_mode,
     )
 
 

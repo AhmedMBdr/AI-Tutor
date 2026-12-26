@@ -4,6 +4,7 @@ import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.boards import router as boards_router
 from app.api.prep import router as prep_router
 from app.api.system import router as system_router
 from app.config import SettingsStore
@@ -45,3 +46,4 @@ app.add_middleware(
 )
 app.include_router(system_router)
 app.include_router(prep_router)
+app.include_router(boards_router)
