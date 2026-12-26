@@ -88,6 +88,10 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     return parsed, (match.group(2) or "").strip()
 
 
+dump_frontmatter = _dump_frontmatter
+parse_frontmatter = _parse_frontmatter
+
+
 def _format_bullets(items: list[str], empty_text: str = "_None_") -> str:
     if not items:
         return empty_text
@@ -406,6 +410,15 @@ class VaultManager:
         if not path.is_file():
             raise VaultNotFoundError(f"Session handoff not found: {filename}")
         return path.read_text(encoding="utf-8")
+
+    def list_session_handoffs(self) -> list[str]:
+        sessions_root = self._safe_path("sessions")
+        if not sessions_root.is_dir():
+            return []
+        return sorted(
+            (p.name for p in sessions_root.glob("*.md") if p.is_file()),
+            reverse=True,
+        )
 
     def _board_filename(self, filename: str) -> str:
         # Validate raw caller input before appending extension so traversal/empty names fail cleanly.
