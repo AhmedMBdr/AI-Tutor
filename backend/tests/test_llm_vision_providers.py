@@ -179,3 +179,77 @@ async def test_complete_cancellation_and_provider_edge_cases():
         with pytest.raises(VisionUnavailableError) as exc_info2:
             await gv.describe_image(VisionRequest(image_png=b"png", prompt="desc"))
     assert "gem-secret-999" not in str(exc_info2.value)
+
+
+async def test_mid_flight_cancellation_races_and_closes_stream():
+    # 1. stream(): cancel from another task while anext(line_iter) is blocked
+    stream_entered = asyncio.Event()
+    stream_closed = False
+
+    class MidFlightSlowStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"delta":{"content":"first "}}]}\n\n'
+            stream_entered.set()
+            await asyncio.sleep(5)
+            yield b'data: {"choices":[{"delta":{"content":"never"}}]}\n\n'
+
+        async def aclose(self):
+            nonlocal stream_closed
+            stream_closed = True
+
+    cancel_stream = asyncio.Event()
+
+    async def cancel_after_stream_blocks():
+        await stream_entered.wait()
+        await asyncio.sleep(0)
+        cancel_stream.set()
+
+    got = []
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=MidFlightSlowStream()))
+    ) as c:
+        prov = LocalLlamaProvider("http://127.0.0.1:8081", client=c)
+        canceller = asyncio.create_task(cancel_after_stream_blocks())
+        try:
+            with pytest.raises(ProviderCancelledError):
+                async def consume():
+                    async for ch in prov.stream(
+                        LLMRequest(messages=[ChatMessage(role="user", content="hi")]),
+                        cancel_event=cancel_stream,
+                    ):
+                        got.append(ch.text)
+                await asyncio.wait_for(consume(), timeout=1.0)
+        finally:
+            await canceller
+
+    assert got == ["first "]
+    assert stream_closed is True
+
+    # 2. complete(): cancel from another task while POST is blocked
+    post_entered = asyncio.Event()
+    cancel_post = asyncio.Event()
+
+    async def slow_handler(req: httpx.Request) -> httpx.Response:
+        post_entered.set()
+        await asyncio.sleep(5)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "late"}}]})
+
+    async def cancel_after_post_blocks():
+        await post_entered.wait()
+        await asyncio.sleep(0)
+        cancel_post.set()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(slow_handler)) as c:
+        prov = LocalLlamaProvider("http://127.0.0.1:8081", client=c)
+        canceller = asyncio.create_task(cancel_after_post_blocks())
+        try:
+            with pytest.raises(ProviderCancelledError):
+                await asyncio.wait_for(
+                    prov.complete(
+                        LLMRequest(messages=[ChatMessage(role="user", content="hi")]),
+                        cancel_event=cancel_post,
+                    ),
+                    timeout=1.0,
+                )
+        finally:
+            await canceller
