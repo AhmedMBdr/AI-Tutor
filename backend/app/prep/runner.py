@@ -98,11 +98,19 @@ async def extract_document(
         try:
             _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
         except TimeoutError as exc:
-            proc.kill()
-            wait_fn = getattr(proc, "wait", None)
-            if callable(wait_fn):
-                await wait_fn()
+            if proc.returncode is None:
+                proc.kill()
+                wait_fn = getattr(proc, "wait", None)
+                if callable(wait_fn):
+                    await wait_fn()
             raise ExtractionError(f"Docling worker timed out after {timeout_s}s") from exc
+        except BaseException:
+            if proc.returncode is None:
+                proc.kill()
+                wait_fn = getattr(proc, "wait", None)
+                if callable(wait_fn):
+                    await wait_fn()
+            raise
 
         if proc.returncode != 0:
             err_tail = (stderr or b"").decode("utf-8", errors="replace").strip()[-600:]

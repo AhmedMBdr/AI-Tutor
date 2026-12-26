@@ -163,6 +163,48 @@ async def test_extract_document_propagates_subprocess_error_and_timeout(tmp_path
     assert killed["flag"] is True
 
 
+async def test_extract_document_kills_subprocess_on_cancellation(tmp_path: Path, monkeypatch):
+    import asyncio
+
+    pdf = tmp_path / "cancel.pdf"
+    pdf.write_bytes(b"%PDF-1.4 cancel")
+    assets = tmp_path / "assets"
+    state = {"started": asyncio.Event(), "killed": False, "waited": False, "out_path": None}
+
+    async def fake_hang(*cmd, **kwargs):
+        out_idx = list(cmd).index("--output-json") + 1
+        state["out_path"] = Path(cmd[out_idx])
+        state["out_path"].write_text("partial", encoding="utf-8")
+
+        class HangProc:
+            returncode = None
+
+            async def communicate(self):
+                state["started"].set()
+                await asyncio.sleep(10)
+                return (b"", b"")
+
+            def kill(self):
+                state["killed"] = True
+
+            async def wait(self):
+                state["waited"] = True
+                return -9
+
+        return HangProc()
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_hang)
+    task = asyncio.create_task(extract_document(pdf, assets, cache_dir=tmp_path / "cache"))
+    await state["started"].wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert state["killed"] is True
+    assert state["waited"] is True
+    assert state["out_path"] is not None and not state["out_path"].exists()
+
+
 @pytest.mark.live
 async def test_live_docling_extracts_real_lecture_pdf_and_releases_worker(tmp_path: Path):
     sample_pdf = Path(r"D:\projects\local-ai-tutor\docs\lecs-test\Lab 9 - Greedy Algorithms.pdf")
