@@ -1,0 +1,14 @@
+[project]
+name = "local-ai-tutor-backend"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+[tool.fastapi]
+entrypoint = "app.main:app"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["live: smoke tests requiring local models or running llama-server"]

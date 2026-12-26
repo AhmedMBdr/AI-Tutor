@@ -1,0 +1,33 @@
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.system import router as system_router
+from app.config import SettingsStore
+from app.llama_manager import LlamaProcessManager
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    store = SettingsStore()
+    store.load()
+    app.state.settings_store = store
+    app.state.llama_manager = LlamaProcessManager()
+    app.state.health_http_client = httpx.AsyncClient(timeout=3.0)
+    try:
+        yield
+    finally:
+        await app.state.llama_manager.stop()
+        await app.state.health_http_client.aclose()
+
+
+app = FastAPI(title="Local AI CS Tutor", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.include_router(system_router)
