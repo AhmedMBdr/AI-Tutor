@@ -1,0 +1,120 @@
+import asyncio
+from pathlib import Path
+
+from app.models.settings import ActiveProvidersSummary, AppSettings
+from app.providers.base import LLMProvider, STTProvider, TTSProvider, VisionProvider
+from app.providers.llm import LocalLlamaProvider, OpenAICompatibleLLMProvider
+from app.providers.stt import FasterWhisperCPUProvider, OpenAICompatibleSTTProvider
+from app.providers.tts import EdgeTTSProvider, PiperLocalTTSProvider
+from app.providers.vision import (
+    GeminiFreeVisionProvider,
+    LocalLlamaVisionProvider,
+    OpenAICompatibleVisionProvider,
+)
+
+
+def _build_all(
+    settings: AppSettings,
+) -> tuple[LLMProvider, VisionProvider, STTProvider, TTSProvider]:
+    p = settings.providers
+
+    if p.llm_provider == "local_llama":
+        llm: LLMProvider = LocalLlamaProvider(
+            base_url=settings.llama_server_url,
+            default_model=p.llm_model or "local",
+        )
+    else:
+        llm = OpenAICompatibleLLMProvider(
+            base_url=p.llm_base_url,
+            model=p.llm_model,
+            api_key=p.llm_api_key,
+        )
+
+    if p.vision_provider == "local_llama_vision":
+        vision: VisionProvider = LocalLlamaVisionProvider(
+            base_url=settings.llama_server_url,
+            default_model=p.vision_model or "local",
+            mmproj_enabled=settings.enable_local_vision,
+        )
+    elif p.vision_provider == "openai_compatible_vision":
+        vision = OpenAICompatibleVisionProvider(
+            base_url=p.vision_base_url,
+            model=p.vision_model,
+            api_key=p.vision_api_key,
+        )
+    else:
+        vision = GeminiFreeVisionProvider(
+            api_key=p.vision_api_key,
+            model=p.vision_model or "gemini-2.5-flash",
+        )
+
+    if p.stt_provider == "faster_whisper_cpu":
+        stt: STTProvider = FasterWhisperCPUProvider(cache_root=Path(settings.stt_cache_root))
+    else:
+        stt = OpenAICompatibleSTTProvider(
+            base_url=p.stt_base_url,
+            model=p.stt_model,
+            api_key=p.stt_api_key,
+        )
+
+    if p.tts_provider == "piper_local":
+        tts: TTSProvider = PiperLocalTTSProvider(
+            voices_dir=Path(settings.piper_voices_dir),
+            voice_en=p.piper_voice_en,
+            voice_ar_eg=p.piper_voice_ar,
+        )
+    else:
+        tts = EdgeTTSProvider(
+            voice_en=p.edge_voice_en,
+            voice_ar_eg=p.edge_voice_ar,
+        )
+
+    return llm, vision, stt, tts
+
+
+async def _close_all(
+    providers: tuple[LLMProvider, VisionProvider, STTProvider, TTSProvider],
+) -> None:
+    for provider in providers:
+        try:
+            await provider.aclose()
+        except Exception:
+            pass
+
+
+class ProviderRegistry:
+    def __init__(self, settings: AppSettings) -> None:
+        self._lock = asyncio.Lock()
+        self._llm, self._vision, self._stt, self._tts = _build_all(settings)
+
+    def get_llm(self) -> LLMProvider:
+        return self._llm
+
+    def get_vision(self) -> VisionProvider:
+        return self._vision
+
+    def get_stt(self) -> STTProvider:
+        return self._stt
+
+    def get_tts(self) -> TTSProvider:
+        return self._tts
+
+    async def reload(self, settings: AppSettings) -> None:
+        async with self._lock:
+            new_providers = _build_all(settings)
+            old_providers = (self._llm, self._vision, self._stt, self._tts)
+            self._llm, self._vision, self._stt, self._tts = new_providers
+        await _close_all(old_providers)
+
+    def describe_active(self) -> ActiveProvidersSummary:
+        return ActiveProvidersSummary(
+            llm=self._llm.provider_id,
+            vision=self._vision.provider_id,
+            stt=self._stt.provider_id,
+            tts=self._tts.provider_id,
+        )
+
+    async def aclose(self) -> None:
+        async with self._lock:
+            providers = (self._llm, self._vision, self._stt, self._tts)
+        await _close_all(providers)

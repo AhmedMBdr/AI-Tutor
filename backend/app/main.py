@@ -7,20 +7,27 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.system import router as system_router
 from app.config import SettingsStore
 from app.llama_manager import LlamaProcessManager
+from app.providers.registry import ProviderRegistry
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     store = SettingsStore()
-    store.load()
+    settings = store.load()
     app.state.settings_store = store
     app.state.llama_manager = LlamaProcessManager()
+    app.state.provider_registry = ProviderRegistry(settings)
     app.state.health_http_client = httpx.AsyncClient(timeout=3.0)
     try:
         yield
     finally:
-        await app.state.llama_manager.stop()
-        await app.state.health_http_client.aclose()
+        try:
+            await app.state.llama_manager.stop()
+        finally:
+            try:
+                await app.state.provider_registry.aclose()
+            finally:
+                await app.state.health_http_client.aclose()
 
 
 app = FastAPI(title="Local AI CS Tutor", lifespan=lifespan)

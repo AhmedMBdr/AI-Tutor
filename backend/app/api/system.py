@@ -12,7 +12,6 @@ from app.llama_manager import (
     check_llama_models,
 )
 from app.models.settings import (
-    ActiveProvidersSummary,
     AppSettings,
     AssetStatus,
     HealthResponse,
@@ -20,6 +19,8 @@ from app.models.settings import (
     LlamaHealthStatus,
     VaultHealthStatus,
 )
+from app.providers.errors import ProviderUnavailableError
+from app.providers.registry import ProviderRegistry
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -36,9 +37,14 @@ def get_health_http_client(request: Request) -> httpx.AsyncClient:
     return request.app.state.health_http_client
 
 
+def get_provider_registry(request: Request) -> ProviderRegistry:
+    return request.app.state.provider_registry
+
+
 SettingsStoreDep = Annotated[SettingsStore, Depends(get_settings_store)]
 LlamaManagerDep = Annotated[LlamaProcessManager, Depends(get_llama_manager)]
 HealthHttpClientDep = Annotated[httpx.AsyncClient, Depends(get_health_http_client)]
+ProviderRegistryDep = Annotated[ProviderRegistry, Depends(get_provider_registry)]
 
 
 def _check_vault(vault_path: str) -> VaultHealthStatus:
@@ -100,6 +106,7 @@ async def get_health(
     store: SettingsStoreDep,
     llama_manager: LlamaManagerDep,
     http_client: HealthHttpClientDep,
+    registry: ProviderRegistryDep,
 ) -> HealthResponse:
     settings = store.current
     healthy, models, detail = await check_llama_models(
@@ -114,7 +121,6 @@ async def get_health(
         detail=detail,
     )
     vault_status = _check_vault(settings.obsidian_vault_path)
-    providers = settings.providers
     overall = "ok" if llama_status.status == "ok" and vault_status.status == "valid" else "degraded"
     return HealthResponse(
         status=overall,
@@ -122,12 +128,7 @@ async def get_health(
         obsidian_vault=vault_status,
         stt=_check_stt(settings),
         tts=_check_tts(settings),
-        active_providers=ActiveProvidersSummary(
-            llm=providers.llm_provider,
-            vision=providers.vision_provider,
-            stt=providers.stt_provider,
-            tts=providers.tts_provider,
-        ),
+        active_providers=registry.describe_active(),
     )
 
 
@@ -137,7 +138,15 @@ def get_settings(store: SettingsStoreDep) -> AppSettings:
 
 
 @router.put("/settings")
-def update_settings(payload: AppSettings, store: SettingsStoreDep) -> AppSettings:
+async def update_settings(
+    payload: AppSettings,
+    store: SettingsStoreDep,
+    registry: ProviderRegistryDep,
+) -> AppSettings:
+    try:
+        await registry.reload(payload)
+    except ProviderUnavailableError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return store.save(payload)
 
 
