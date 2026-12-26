@@ -238,6 +238,10 @@ def test_bilingual_system_prompt_and_utterance_intent_classifier() -> None:
     assert classify_user_utterance("فهمت تمام", in_branch=True) == "return_from_branch"
     assert classify_user_utterance("Okay I get it now", in_branch=True) == "return_from_branch"
     assert classify_user_utterance("I get it", in_branch=False) == "general_question"
+    assert classify_user_utterance("مافهمتش", in_branch=True) == "confusion"
+    assert classify_user_utterance("مفهمتش", in_branch=True) == "confusion"
+    assert classify_user_utterance("مش واضح", in_branch=True) == "confusion"
+    assert classify_user_utterance("تمام بس مش فاهم", in_branch=True) == "confusion"
 
     assert classify_user_utterance("Can you redraw that simpler?", in_branch=False) == "redraw_simpler"
     assert classify_user_utterance("ممكن تبسط الرسمة؟", in_branch=False) == "redraw_simpler"
@@ -367,7 +371,18 @@ async def test_objective_progression_board_snapshot_and_handoff_resume(tmp_path:
     assert snap_obj2.current_objective_index == 1
     assert 1 in snap_obj2.completed_objective_numbers
     assert snap_obj2.active_canvas_ids == []
+    assert snap_obj2.rolling_turn_count == 0
+    assert snap_obj2.compressed_summary != ""
     assert snap_obj2.last_board_filename is not None
+
+    # Verify _compact_for_handoff does not duplicate kept turns when len(rolling_turns) <= keep_recent
+    prior_summary = orch.compressed_summary
+    orch.rolling_turns.append(DialogueTurn(role="user", text="Unique keep-recent check turn"))
+    orch._compact_for_handoff(keep_recent=2)
+    assert len(orch.rolling_turns) == 1
+    assert "Unique keep-recent check turn" not in orch.compressed_summary
+    assert orch.compressed_summary == prior_summary
+    orch.rolling_turns.clear()
 
     saved_board = vault.read_board(snap_obj2.last_board_filename)
     assert saved_board == board_scene

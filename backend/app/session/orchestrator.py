@@ -243,11 +243,14 @@ class SessionOrchestrator:
         return meta
 
     def _compact_for_handoff(self, keep_recent: int = 2) -> None:
-        if len(self.rolling_turns) > keep_recent:
+        if keep_recent <= 0:
+            evicted = list(self.rolling_turns)
+            kept: list[DialogueTurn] = []
+        elif len(self.rolling_turns) > keep_recent:
             evicted = self.rolling_turns[:-keep_recent]
             kept = self.rolling_turns[-keep_recent:]
         else:
-            evicted = list(self.rolling_turns)
+            evicted = []
             kept = list(self.rolling_turns)
         self.compressed_summary = compact_dialogue_deterministically(
             self.compressed_summary,

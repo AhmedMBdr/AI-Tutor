@@ -16,7 +16,7 @@ _RETURN_PHRASES_RE = re.compile(
     r"(?:"
     r"\b(?:i\s+get\s+it|got\s+it|makes\s+sense|understood|i\s+understand|clear\s+now|"
     r"go\s+back|back\s+to\s+main|return\s+to\s+main|resume\s+main)\b"
-    r"|فهمت|تمام|واضح|ارجع|نرجع|خلاص|وصلت"
+    r"|(?:^|[\s،,!.?؟])(?:فهمت|تمام|واضح|ارجع|نرجع|خلاص|وصلت)(?=$|[\s،,!.?؟])"
     r")",
     re.IGNORECASE,
 )
@@ -39,8 +39,9 @@ _BRANCH_REQUEST_RE = re.compile(
 
 _CONFUSION_RE = re.compile(
     r"(?:"
-    r"\b(?:wait|confused|don'?t\s+understand|what\s+does|why\s+does|how\s+does|lost|huh|mean\??)\b"
-    r"|مش\s+فاهم|استنى|يعني\s+ايه|ليه|ازاي|ممكن\s+تعيد"
+    r"\b(?:wait|confused|don'?t\s+understand|don'?t\s+get\s+it|didn'?t\s+get\s+it|"
+    r"not\s+clear|doesn'?t\s+make\s+sense|what\s+does|why\s+does|how\s+does|lost|huh|mean\??)\b"
+    r"|ما\s*فهمت(?:ش)?|مفهمتش|مش\s+فاهم|مش\s+واضح|استنى|يعني\s+ايه|ليه|ازاي|ممكن\s+تعيد"
     r")",
     re.IGNORECASE,
 )
@@ -64,14 +65,14 @@ def classify_user_utterance(
     pointed_element: PointedContext | None = None,
 ) -> InterruptionTrigger:
     cleaned = text.strip()
-    if in_branch and _RETURN_PHRASES_RE.search(cleaned):
-        return "return_from_branch"
     if _REDRAW_SIMPLER_RE.search(cleaned):
         return "redraw_simpler"
     if _BRANCH_REQUEST_RE.search(cleaned):
         return "branch_request"
     if _CONFUSION_RE.search(cleaned):
         return "confusion"
+    if in_branch and _RETURN_PHRASES_RE.search(cleaned):
+        return "return_from_branch"
     if pointed_element is not None and "?" in cleaned:
         return "confusion"
     return "general_question"
