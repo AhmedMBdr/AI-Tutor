@@ -1,14 +1,27 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useSystemStore } from "./state/systemStore";
 import { usePrepStore } from "./state/prepStore";
 import { PrepView } from "./components/PrepView";
+import { fetchSettings, saveSettings } from "./api/system";
+import { saveBoard } from "./api/boards";
+import type { EquationRenderMode } from "./types/system";
 import {
   ExcalidrawBoard,
   applySemanticElements,
   type SemanticElementSkeleton,
 } from "./whiteboard/ExcalidrawBoard";
+import {
+  WhiteboardLayoutEngine,
+  scrollIfOutsideViewport,
+} from "./whiteboard/layoutEngine";
+import {
+  MOCK_LESSONS,
+  MOCK_LESSON_LIST,
+  type MockLessonId,
+} from "./whiteboard/mockLessons";
+import { serializeBoardToExcalidraw } from "./whiteboard/sceneSerializer";
 
 let testDrawCount = 0;
 
@@ -37,6 +50,11 @@ function createSampleBox(): SemanticElementSkeleton {
 
 export default function App() {
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const engineRef = useRef<WhiteboardLayoutEngine | null>(null);
+  if (!engineRef.current) {
+    engineRef.current = new WhiteboardLayoutEngine();
+  }
+
   const health = useSystemStore((s) => s.health);
   const loading = useSystemStore((s) => s.loading);
   const refreshHealth = useSystemStore((s) => s.refreshHealth);
@@ -44,9 +62,27 @@ export default function App() {
   const activeLesson = usePrepStore((s) => s.activeLesson);
   const setActiveView = usePrepStore((s) => s.setActiveView);
 
+  const [demoId, setDemoId] = useState<MockLessonId>("os_paging");
+  const [beatIndex, setBeatIndex] = useState(0);
+  const [activeBranchTitle, setActiveBranchTitle] = useState<string | null>(null);
+  const [equationMode, setEquationMode] = useState<EquationRenderMode>("unicode");
+  const [boardSaveNotice, setBoardSaveNotice] = useState<{
+    text: string;
+    isError?: boolean;
+  } | null>(null);
+  const [stepping, setStepping] = useState(false);
+
   useEffect(() => {
     void refreshHealth();
   }, [refreshHealth]);
+
+  useEffect(() => {
+    const mode = health?.equation_render_mode;
+    if (mode === "unicode" || mode === "svg") {
+      setEquationMode(mode);
+      engineRef.current?.setEquationMode(mode);
+    }
+  }, [health?.equation_render_mode]);
 
   const handleApiReady = useCallback((api: ExcalidrawImperativeAPI) => {
     apiRef.current = api;
@@ -58,6 +94,120 @@ export default function App() {
     }
     applySemanticElements(apiRef.current, [createSampleBox()]);
   }, []);
+
+  const currentLesson = MOCK_LESSONS[demoId];
+  const totalBeats = currentLesson.turn.beats.length;
+
+  const handleResetSandbox = useCallback(() => {
+    engineRef.current?.reset();
+    apiRef.current?.updateScene({ elements: [] });
+    setBeatIndex(0);
+    setActiveBranchTitle(null);
+    setBoardSaveNotice(null);
+  }, []);
+
+  const handleDemoChange = useCallback((nextId: MockLessonId) => {
+    setDemoId(nextId);
+    engineRef.current?.reset();
+    apiRef.current?.updateScene({ elements: [] });
+    setBeatIndex(0);
+    setActiveBranchTitle(null);
+    setBoardSaveNotice(null);
+  }, []);
+
+  const handleNextBeat = useCallback(async () => {
+    const api = apiRef.current;
+    const engine = engineRef.current;
+    if (!api || !engine || stepping) {
+      return;
+    }
+    const beats = MOCK_LESSONS[demoId].turn.beats;
+    if (beatIndex >= beats.length) {
+      return;
+    }
+    setStepping(true);
+    try {
+      const result = await engine.applyBeat(beats[beatIndex]);
+      if (result.filesToAdd.length > 0 && typeof api.addFiles === "function") {
+        api.addFiles(result.filesToAdd);
+      }
+      api.updateScene({ elements: result.elements });
+      if (
+        typeof api.getAppState === "function" &&
+        typeof api.scrollToContent === "function"
+      ) {
+        scrollIfOutsideViewport(api, result.newElements);
+      }
+      setBeatIndex((prev) => prev + 1);
+      setActiveBranchTitle(result.activeBranchTitle);
+      setBoardSaveNotice(null);
+    } catch (err) {
+      setBoardSaveNotice({
+        text: err instanceof Error ? err.message : "Failed to apply beat",
+        isError: true,
+      });
+    } finally {
+      setStepping(false);
+    }
+  }, [beatIndex, demoId, stepping]);
+
+  const handleEquationModeChange = useCallback(
+    async (nextMode: EquationRenderMode) => {
+      setEquationMode(nextMode);
+      engineRef.current?.setEquationMode(nextMode);
+      try {
+        const currentSettings = await fetchSettings();
+        await saveSettings({
+          ...currentSettings,
+          equation_render_mode: nextMode,
+        });
+      } catch {
+        setBoardSaveNotice({
+          text: `Equation mode set to ${nextMode.toUpperCase()} (local only)`,
+        });
+      }
+    },
+    [],
+  );
+
+  const handleSaveBoard = useCallback(async () => {
+    const api = apiRef.current;
+    if (!api) {
+      return;
+    }
+    const elements = api.getSceneElements();
+    const appState = typeof api.getAppState === "function" ? api.getAppState() : {};
+    const files = typeof api.getFiles === "function" ? api.getFiles() : {};
+    const payload = serializeBoardToExcalidraw(elements, appState, files);
+    const filename = MOCK_LESSONS[demoId].filename;
+
+    if (health?.obsidian_vault.status === "valid") {
+      try {
+        const saved = await saveBoard(filename, payload);
+        setBoardSaveNotice({ text: `Saved ${saved.filename}` });
+      } catch (err) {
+        setBoardSaveNotice({
+          text: err instanceof Error ? err.message : "Failed to save board",
+          isError: true,
+        });
+      }
+      return;
+    }
+
+    // Fallback when Obsidian vault is unconfigured: trigger browser JSON download.
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setBoardSaveNotice({ text: `Downloaded ${filename}` });
+  }, [demoId, health?.obsidian_vault.status]);
 
   const isOnline = health?.backend_status === "ok";
   const llamaReady = health?.llama_server.status === "ok";
@@ -296,6 +446,195 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {activeView === "whiteboard" && (
+        <div
+          data-testid="sandbox-toolbar"
+          style={{
+            height: "36px",
+            flexShrink: 0,
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            padding: "0 16px",
+            backgroundColor: "var(--bg-surface)",
+            borderBottom: "1px solid var(--border-subtle)",
+            fontSize: "12px",
+          }}
+        >
+          <select
+            aria-label="Demo lesson"
+            value={demoId}
+            onChange={(e) => handleDemoChange(e.target.value as MockLessonId)}
+            style={{
+              height: "24px",
+              padding: "0 8px",
+              borderRadius: "5px",
+              border: "1px solid var(--border-subtle)",
+              backgroundColor: "var(--bg-elevated)",
+              color: "var(--text-primary)",
+              fontSize: "12px",
+            }}
+          >
+            {MOCK_LESSON_LIST.map((lesson) => (
+              <option key={lesson.id} value={lesson.id}>
+                {lesson.title}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => void handleNextBeat()}
+            disabled={stepping || beatIndex >= totalBeats}
+            style={{
+              height: "24px",
+              padding: "0 10px",
+              borderRadius: "5px",
+              border: "none",
+              backgroundColor:
+                beatIndex >= totalBeats ? "var(--bg-elevated)" : "var(--accent-main)",
+              color:
+                beatIndex >= totalBeats ? "var(--text-secondary)" : "#FFFFFF",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor:
+                stepping || beatIndex >= totalBeats ? "not-allowed" : "pointer",
+            }}
+          >
+            Next Beat ({beatIndex}/{totalBeats})
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResetSandbox}
+            style={{
+              height: "24px",
+              padding: "0 8px",
+              borderRadius: "5px",
+              border: "1px solid var(--border-subtle)",
+              backgroundColor: "var(--bg-elevated)",
+              color: "var(--text-primary)",
+              fontSize: "12px",
+              cursor: "pointer",
+            }}
+          >
+            Reset
+          </button>
+
+          <div
+            role="group"
+            aria-label="Equation render mode"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              padding: "2px",
+              borderRadius: "6px",
+              backgroundColor: "var(--bg-app)",
+              border: "1px solid var(--border-subtle)",
+              gap: "2px",
+            }}
+          >
+            <button
+              type="button"
+              aria-pressed={equationMode === "unicode"}
+              onClick={() => void handleEquationModeChange("unicode")}
+              style={{
+                height: "20px",
+                padding: "0 8px",
+                borderRadius: "4px",
+                border: "none",
+                backgroundColor:
+                  equationMode === "unicode" ? "var(--bg-elevated)" : "transparent",
+                color:
+                  equationMode === "unicode"
+                    ? "var(--text-primary)"
+                    : "var(--text-secondary)",
+                fontSize: "11px",
+                fontWeight: equationMode === "unicode" ? 600 : 500,
+                cursor: "pointer",
+              }}
+            >
+              Eq: Unicode
+            </button>
+            <button
+              type="button"
+              aria-pressed={equationMode === "svg"}
+              onClick={() => void handleEquationModeChange("svg")}
+              style={{
+                height: "20px",
+                padding: "0 8px",
+                borderRadius: "4px",
+                border: "none",
+                backgroundColor:
+                  equationMode === "svg" ? "var(--bg-elevated)" : "transparent",
+                color:
+                  equationMode === "svg"
+                    ? "var(--text-primary)"
+                    : "var(--text-secondary)",
+                fontSize: "11px",
+                fontWeight: equationMode === "svg" ? 600 : 500,
+                cursor: "pointer",
+              }}
+            >
+              SVG
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleSaveBoard()}
+            style={{
+              height: "24px",
+              padding: "0 10px",
+              borderRadius: "5px",
+              border: "1px solid var(--border-subtle)",
+              backgroundColor: "var(--bg-elevated)",
+              color: "var(--text-primary)",
+              fontSize: "12px",
+              fontWeight: 500,
+              cursor: "pointer",
+            }}
+          >
+            Save Board
+          </button>
+
+          {activeBranchTitle && (
+            <span
+              data-testid="branch-badge"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                height: "22px",
+                padding: "0 8px",
+                borderRadius: "999px",
+                backgroundColor: "rgba(245, 158, 11, 0.16)",
+                border: "1px solid var(--accent-branch)",
+                color: "var(--accent-branch)",
+                fontSize: "11px",
+                fontWeight: 600,
+              }}
+            >
+              Branch: {activeBranchTitle}
+            </span>
+          )}
+
+          {boardSaveNotice && (
+            <span
+              data-testid="board-save-notice"
+              style={{
+                marginLeft: "auto",
+                fontSize: "11px",
+                color: boardSaveNotice.isError
+                  ? "var(--state-warn)"
+                  : "var(--text-secondary)",
+              }}
+            >
+              {boardSaveNotice.text}
+            </span>
+          )}
+        </div>
+      )}
 
       <main
         style={{

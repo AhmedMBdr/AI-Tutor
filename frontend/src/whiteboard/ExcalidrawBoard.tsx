@@ -1,20 +1,20 @@
-import { useCallback, useRef } from "react";
-import { Excalidraw, convertToExcalidrawElements } from "@excalidraw/excalidraw";
-import type { ExcalidrawElementSkeleton } from "@excalidraw/excalidraw/data/transform";
+import { useCallback, useRef, useState } from "react";
+import { Excalidraw } from "@excalidraw/excalidraw";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
+import {
+  convertSemanticSkeletons,
+  type SemanticCustomData,
+  type SemanticElementSkeleton,
+} from "./semanticElements";
+import {
+  getSelectedSemanticElement,
+  hitTestPointer,
+  type PointedElement,
+} from "./pointerTracker";
 
-export interface SemanticCustomData {
-  semanticId: string;
-  label: string;
-  kind: string;
-}
-
-export type SemanticElementSkeleton = ExcalidrawElementSkeleton & {
-  id: string;
-  customData: SemanticCustomData;
-};
+export type { SemanticCustomData, SemanticElementSkeleton };
 
 type BoardApi = Pick<ExcalidrawImperativeAPI, "getSceneElements" | "updateScene">;
 
@@ -23,34 +23,7 @@ export function applySemanticElements(
   skeletons: SemanticElementSkeleton[],
   opts: { replace?: boolean } = {},
 ): readonly ExcalidrawElement[] {
-  const converted = convertToExcalidrawElements(
-    skeletons as ExcalidrawElementSkeleton[],
-    { regenerateIds: false },
-  );
-
-  const customDataById = new Map<string, SemanticCustomData>(
-    skeletons.map((s) => [s.id, s.customData]),
-  );
-
-  // Guarantee semantic customData is present on both containers and bound text elements.
-  const enriched = converted.map((el) => {
-    const direct = customDataById.get(el.id);
-    const fromContainer =
-      "containerId" in el && el.containerId
-        ? customDataById.get(el.containerId)
-        : undefined;
-    const semantic = direct ?? fromContainer;
-    if (!semantic) {
-      return el;
-    }
-    return {
-      ...el,
-      customData: {
-        ...(el.customData ?? {}),
-        ...semantic,
-      },
-    } as ExcalidrawElement;
-  });
+  const enriched = convertSemanticSkeletons(skeletons);
 
   const nextElements = opts.replace
     ? enriched
@@ -62,10 +35,36 @@ export function applySemanticElements(
 
 interface ExcalidrawBoardProps {
   onApiReady?: (api: ExcalidrawImperativeAPI) => void;
+  onPointerElementChange?: (pointed: PointedElement | null) => void;
 }
 
-export function ExcalidrawBoard({ onApiReady }: ExcalidrawBoardProps) {
+function samePointed(a: PointedElement | null, b: PointedElement | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.semanticId === b.semanticId && a.label === b.label && a.kind === b.kind;
+}
+
+export function ExcalidrawBoard({
+  onApiReady,
+  onPointerElementChange,
+}: ExcalidrawBoardProps) {
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const selectedRef = useRef<PointedElement | null>(null);
+  const hoveredRef = useRef<PointedElement | null>(null);
+  const activeRef = useRef<PointedElement | null>(null);
+  const [pointed, setPointed] = useState<PointedElement | null>(null);
+
+  const publishPointed = useCallback(
+    (next: PointedElement | null) => {
+      if (samePointed(activeRef.current, next)) {
+        return;
+      }
+      activeRef.current = next;
+      setPointed(next);
+      onPointerElementChange?.(next);
+    },
+    [onPointerElementChange],
+  );
 
   const handleApi = useCallback(
     (api: ExcalidrawImperativeAPI) => {
@@ -75,11 +74,43 @@ export function ExcalidrawBoard({ onApiReady }: ExcalidrawBoardProps) {
     [onApiReady],
   );
 
+  const handlePointerUpdate = useCallback(
+    (payload: { pointer: { x: number; y: number } }) => {
+      const api = apiRef.current;
+      if (!api) {
+        return;
+      }
+      const hit = hitTestPointer(
+        payload.pointer.x,
+        payload.pointer.y,
+        api.getSceneElements(),
+      );
+      hoveredRef.current = hit;
+      // Selection takes precedence while a semantic element is selected.
+      publishPointed(selectedRef.current ?? hit);
+    },
+    [publishPointed],
+  );
+
+  const handleChange = useCallback(
+    (elements: readonly ExcalidrawElement[], appState: AppState) => {
+      const selected = getSelectedSemanticElement(
+        elements,
+        appState?.selectedElementIds,
+      );
+      selectedRef.current = selected;
+      publishPointed(selected ?? hoveredRef.current);
+    },
+    [publishPointed],
+  );
+
   return (
-    <div style={{ width: "100%", height: "100%" }}>
+    <div style={{ position: "relative", width: "100%", height: "100%" }}>
       <Excalidraw
         theme="dark"
         excalidrawAPI={handleApi}
+        onPointerUpdate={handlePointerUpdate}
+        onChange={handleChange}
         initialData={{
           appState: {
             // Excalidraw's dark theme applies invert(93%) hue-rotate(180deg) to logical light colors.
@@ -87,6 +118,42 @@ export function ExcalidrawBoard({ onApiReady }: ExcalidrawBoardProps) {
           },
         }}
       />
+      {pointed && (
+        <div
+          data-testid="pointer-hud"
+          style={{
+            position: "absolute",
+            left: "16px",
+            bottom: "16px",
+            zIndex: 20,
+            pointerEvents: "none",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "8px",
+            backgroundColor: "var(--bg-surface)",
+            border: "1px solid var(--border-subtle)",
+            borderRadius: "999px",
+            padding: "5px 12px",
+            fontSize: "12px",
+            color: "var(--text-primary)",
+            boxShadow: "0 2px 8px rgba(0, 0, 0, 0.35)",
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              width: "8px",
+              height: "8px",
+              borderRadius: "999px",
+              backgroundColor: "var(--accent-main)",
+              flexShrink: 0,
+            }}
+          />
+          <span>
+            Pointing at: &ldquo;{pointed.label}&rdquo; ({pointed.semanticId})
+          </span>
+        </div>
+      )}
     </div>
   );
 }
