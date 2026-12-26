@@ -6,6 +6,10 @@
   - Design Spec: `docs/specs/2026-12-25-local-ai-tutor-design.md`
   - Implementation Plan: `docs/plans/2026-12-26-local-ai-tutor-implementation-plan.md`
   - Design: `DESGIN.md`
+  - llama.cpp directory: `C:\local-ai\llama`
+  - local models directory: `C:\local-ai\models`
+  - piper-voices directory: `D:\ai-cache\piper-voices`
+  - whisper small.en directory : `D:\ai-cache\small.en`
 - **Target Machine:** Windows (PowerShell), i5-6440HQ (4C/4T), NVIDIA Quadro M3000M (**4 GB VRAM**), 16 GB DDR4 RAM.
 - **Stack:** Python 3.12 FastAPI (`backend/`) + Vite React TypeScript Excalidraw (`frontend/`) + local `llama-server` (Qwen 3.5 4B GGUF) + Obsidian Vault.
 
