@@ -242,6 +242,34 @@ class _GatedSlowSTTProvider(STTProvider):
         return STTResult(text=self._transcript, language=language, duration_s=1.5)
 
 
+class _ThreadBlockedSTTProvider(STTProvider):
+    def __init__(self, transcript: str = "Stale thread transcript") -> None:
+        self._transcript = transcript
+        self.thread_started = threading.Event()
+        self.release_thread = threading.Event()
+        self.thread_finished = threading.Event()
+
+    @property
+    def provider_id(self) -> str:
+        return "faster_whisper_cpu"
+
+    def _blocking_worker(self) -> str:
+        self.thread_started.set()
+        self.release_thread.wait(timeout=1.0)
+        self.thread_finished.set()
+        return self._transcript
+
+    async def transcribe(
+        self, audio_bytes: bytes, language: str = "en", filename: str = "audio.wav"
+    ) -> STTResult:
+        worker_task = asyncio.create_task(asyncio.to_thread(self._blocking_worker))
+        try:
+            text = await asyncio.shield(worker_task)
+        except asyncio.CancelledError:
+            text = await worker_task
+        return STTResult(text=text, language=language, duration_s=1.4)
+
+
 def _receive_until(ws: Any, target_type: str, *, limit: int = 30) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     for _ in range(limit):
@@ -530,4 +558,71 @@ def test_ws_voice_branch_return_phrase_closes_branch_immediately(tmp_path: Path)
                 assert msgs[bc_idx]["branch"]["title"] == "TLB Miss"
                 assert msgs[ts_idx]["trigger"] == "return_from_branch"
     finally:
+        app.dependency_overrides.clear()
+
+
+def test_ws_cancel_turn_detaches_blocked_stt_thread_and_drops_late_result(
+    tmp_path: Path,
+) -> None:
+    _, store = _seed_test_vault(tmp_path)
+    fresh_reply = (
+        '{"topic":"Paging","beats":[{"beat_id":"b_thread_fresh","speech_text":"Prompt reply while STT worker is still blocked.",'
+        '"actions":[{"type":"add_node","id":"va","kind":"box","label":"VA"}]}]}'
+    )
+    llm = _ScriptedLLMProvider(streams=[[fresh_reply]])
+    tts = _FakeTTSProvider()
+    stt = _ThreadBlockedSTTProvider(transcript="Stale thread transcript")
+    session_registry = SessionRegistry(store)
+    provider_registry = _FakeProviderRegistry(llm, tts, stt)
+
+    wav_b64 = base64.b64encode(_make_pcm16_wav_bytes()).decode("ascii")
+
+    app.dependency_overrides[get_session_registry] = lambda: session_registry
+    app.dependency_overrides[get_ws_provider_registry] = lambda: provider_registry
+    try:
+        with TestClient(app) as client:
+            session_id = client.post(
+                "/api/sessions", json={"lecture_slug": "os-paging", "language": "en"}
+            ).json()["session_id"]
+
+            with client.websocket_connect(f"/ws/session/{session_id}") as ws:
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+
+                ws.send_json({"type": "USER_VOICE_AUDIO", "audio_b64": wav_b64})
+                assert stt.thread_started.wait(timeout=2.0) is True
+                assert stt.release_thread.is_set() is False
+
+                t0 = time.perf_counter()
+                ws.send_json({"type": "CANCEL_TURN"})
+                ws.send_json(
+                    {"type": "USER_TEXT", "text": "Fresh question while STT blocked"}
+                )
+                turn_started = ws.receive_json()
+                started_elapsed_s = time.perf_counter() - t0
+                stale_still_blocked_at_turn_start = not stt.thread_finished.is_set()
+
+                rest_msgs = _receive_until(ws, "TURN_DONE")
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+
+                assert turn_started["type"] == "TURN_STARTED"
+                assert stale_still_blocked_at_turn_start is True
+                assert started_elapsed_s < 0.2
+
+                # Now release the blocked stale worker thread and verify zero stale events leak.
+                stt.release_thread.set()
+                assert stt.thread_finished.wait(timeout=2.0) is True
+                time.sleep(0.03)
+                ws.send_json({"type": "RETURN_FROM_BRANCH"})
+                flush_msgs = _receive_until(ws, "SESSION_STATE")
+
+                all_msgs = [turn_started, *rest_msgs, *flush_msgs]
+                assert all(m.get("type") != "VOICE_TRANSCRIPT" for m in all_msgs)
+                turn_starts = [m for m in all_msgs if m.get("type") == "TURN_STARTED"]
+                assert len(turn_starts) == 1
+                assert len(llm.requests) == 1
+                prompt_blob = "\n".join(m.content for m in llm.requests[0].messages)
+                assert "Stale thread transcript" not in prompt_blob
+                assert "Fresh question while STT blocked" in prompt_blob
+    finally:
+        stt.release_thread.set()
         app.dependency_overrides.clear()

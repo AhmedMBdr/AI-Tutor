@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
@@ -29,6 +30,14 @@ from app.vault.manager import (
 )
 
 router = APIRouter(tags=["sessions"])
+logger = logging.getLogger(__name__)
+
+
+def _consume_voice_task_result(done_task: asyncio.Task[None]) -> None:
+    with contextlib.suppress(asyncio.CancelledError):
+        exc = done_task.exception()
+        if exc is not None:
+            logger.warning("Background voice STT task failed: %s", exc)
 
 
 def get_session_registry(conn: HTTPConnection) -> SessionRegistry:
@@ -139,7 +148,7 @@ async def session_websocket(
     active_voice_task: asyncio.Task[None] | None = None
     active_voice_cancel: asyncio.Event | None = None
 
-    async def cancel_pending_voice() -> None:
+    async def cancel_pending_voice(*, teardown_timeout_s: float | None = None) -> None:
         nonlocal active_voice_task, active_voice_cancel
         task = active_voice_task
         cancel_ev = active_voice_cancel
@@ -149,8 +158,10 @@ async def session_websocket(
             cancel_ev.set()
         if task is not None and not task.done():
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            if teardown_timeout_s is not None and teardown_timeout_s > 0:
+                await asyncio.wait({task}, timeout=teardown_timeout_s)
+            else:
+                await asyncio.sleep(0)
 
     async def _handle_voice_turn(
         *,
@@ -391,6 +402,7 @@ async def session_websocket(
                         cancel_ev=voice_cancel,
                     )
                 )
+                active_voice_task.add_done_callback(_consume_voice_task_result)
                 continue
 
             if msg_type == "RETURN_FROM_BRANCH":
@@ -485,5 +497,5 @@ async def session_websocket(
     except WebSocketDisconnect:
         pass
     finally:
-        await cancel_pending_voice()
+        await cancel_pending_voice(teardown_timeout_s=0.05)
         await turn_runner.aclose()
