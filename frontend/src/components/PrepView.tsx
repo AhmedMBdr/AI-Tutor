@@ -44,16 +44,19 @@ export function PrepView() {
   const [visionMode, setVisionMode] = useState<VisionModeChoice>("local_llama_vision");
 
   const [vaultPath, setVaultPath] = useState(health?.obsidian_vault.path ?? "");
+  const prevHealthVaultPathRef = useRef(health?.obsidian_vault.path ?? "");
   const [savingVault, setSavingVault] = useState(false);
   const [vaultError, setVaultError] = useState<string | null>(null);
 
   const vaultValid = health?.obsidian_vault.status === "valid";
 
   useEffect(() => {
-    if (health?.obsidian_vault.path && !vaultPath) {
-      setVaultPath(health.obsidian_vault.path);
+    const nextPath = health?.obsidian_vault.path ?? "";
+    if (nextPath !== prevHealthVaultPathRef.current) {
+      prevHealthVaultPathRef.current = nextPath;
+      setVaultPath(nextPath);
     }
-  }, [health?.obsidian_vault.path, vaultPath]);
+  }, [health?.obsidian_vault.path]);
 
   useEffect(() => {
     if (vaultValid) {

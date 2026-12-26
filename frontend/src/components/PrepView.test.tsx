@@ -474,4 +474,98 @@ describe("PrepView", () => {
     });
     expect(state.activeView).toBe("whiteboard");
   });
+
+  it("allows clearing an invalid prefilled vault path without snapping back", () => {
+    useSystemStore.setState({
+      health: makeHealth("invalid", "D:\\Broken\\Vault"),
+      loading: false,
+      error: null,
+    });
+
+    render(<PrepView />);
+
+    const input = screen.getByLabelText(/obsidian vault path/i);
+    expect(input).toHaveValue("D:\\Broken\\Vault");
+
+    fireEvent.change(input, { target: { value: "" } });
+    expect(input).toHaveValue("");
+  });
+
+  it("does not schedule polling when unmounted while uploadLecture is still pending", async () => {
+    vi.useFakeTimers();
+
+    let resolveUpload!: (res: Response) => void;
+    const uploadPromise = new Promise<Response>((resolve) => {
+      resolveUpload = resolve;
+    });
+    let pollCount = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([]));
+      }
+      if (url === "/api/prep/upload" && method === "POST") {
+        return uploadPromise;
+      }
+      if (url === "/api/prep/jobs/job-race" && method === "GET") {
+        pollCount += 1;
+        return Promise.resolve(
+          jsonResponse({
+            job_id: "job-race",
+            stage: "extracting",
+            progress: 0.2,
+            source_filename: "lec.pdf",
+            lecture_slug: null,
+            warnings: [],
+            error: null,
+            ocr_engine_used: "",
+            peak_rss_mb: null,
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    const { container, unmount } = render(<PrepView />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["%PDF"], "lec.pdf", { type: "application/pdf" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /prepare lecture/i }));
+
+    // Unmount before upload POST resolves
+    unmount();
+
+    await act(async () => {
+      resolveUpload(
+        jsonResponse(
+          {
+            job_id: "job-race",
+            stage: "extracting",
+            progress: 0.1,
+            source_filename: "lec.pdf",
+            lecture_slug: null,
+            warnings: [],
+            error: null,
+            ocr_engine_used: "",
+            peak_rss_mb: null,
+          },
+          202,
+        ),
+      );
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+
+    expect(pollCount).toBe(0);
+  });
 });

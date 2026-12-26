@@ -23,8 +23,10 @@ const POLL_INTERVAL_MS = 1000;
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let pollAbort: AbortController | null = null;
+let pollGeneration = 0;
 
 function clearPollResources(): void {
+  pollGeneration += 1;
   if (pollTimer !== null) {
     clearTimeout(pollTimer);
     pollTimer = null;
@@ -100,14 +102,22 @@ export const usePrepStore = create<PrepState>((set, get) => ({
 
   startUpload: async (file, opts) => {
     clearPollResources();
+    const gen = pollGeneration;
     set({ uploading: true, error: null });
 
     try {
       const initialJob = await uploadLecture(file, opts);
+      if (gen !== pollGeneration) {
+        set({ uploading: false });
+        return;
+      }
       set({ activeJob: initialJob, uploading: false });
 
       if (initialJob.stage === "ready") {
         await get().loadLectures();
+        if (gen !== pollGeneration) {
+          return;
+        }
         if (initialJob.lecture_slug) {
           await get().selectLecture(initialJob.lecture_slug);
         }
@@ -119,18 +129,25 @@ export const usePrepStore = create<PrepState>((set, get) => ({
       }
 
       const pollOnce = async (jobId: string) => {
+        if (gen !== pollGeneration) {
+          return;
+        }
         const controller = new AbortController();
         pollAbort = controller;
         try {
           const job = await fetchPrepJob(jobId, controller.signal);
-          if (controller.signal.aborted) {
+          if (controller.signal.aborted || gen !== pollGeneration) {
             return;
           }
           set({ activeJob: job });
 
           if (job.stage === "ready") {
             clearPollResources();
+            const readyGen = pollGeneration;
             await get().loadLectures();
+            if (readyGen !== pollGeneration) {
+              return;
+            }
             if (job.lecture_slug) {
               await get().selectLecture(job.lecture_slug);
             }
@@ -146,7 +163,7 @@ export const usePrepStore = create<PrepState>((set, get) => ({
             void pollOnce(jobId);
           }, POLL_INTERVAL_MS);
         } catch (err) {
-          if (controller.signal.aborted) {
+          if (controller.signal.aborted || gen !== pollGeneration) {
             return;
           }
           clearPollResources();
@@ -159,6 +176,10 @@ export const usePrepStore = create<PrepState>((set, get) => ({
         void pollOnce(initialJob.job_id);
       }, POLL_INTERVAL_MS);
     } catch (err) {
+      if (gen !== pollGeneration) {
+        set({ uploading: false });
+        return;
+      }
       const message = err instanceof Error ? err.message : "Lecture upload failed";
       set({ uploading: false, error: message });
     }
