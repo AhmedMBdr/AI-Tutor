@@ -1,0 +1,764 @@
+import { describe, expect, it, vi } from "vitest";
+import type {
+  ExcalidrawElement,
+  OrderedExcalidrawElement,
+} from "@excalidraw/excalidraw/element/types";
+import type {
+  BinaryFileData,
+  BinaryFiles,
+  ExcalidrawImperativeAPI,
+} from "@excalidraw/excalidraw/types";
+
+vi.mock("@excalidraw/excalidraw", () => ({
+  convertToExcalidrawElements: vi.fn(
+    (skeletons: Array<Record<string, unknown>> | null) =>
+      (skeletons ?? []).map((el, idx) => ({
+        ...el,
+        id: typeof el.id === "string" ? el.id : `el_${idx}`,
+        x: typeof el.x === "number" ? el.x : 0,
+        y: typeof el.y === "number" ? el.y : 0,
+        width: typeof el.width === "number" ? el.width : 120,
+        height: typeof el.height === "number" ? el.height : 60,
+        isDeleted: false,
+      })) as unknown as OrderedExcalidrawElement[],
+  ),
+}));
+
+import { TutorAudioPlayer, type PlayBeatResult } from "../audio/audioPlayer";
+import type {
+  ClientWsMessage,
+  ServerWsMessage,
+  SessionHandoffMeta,
+  SessionStateSnapshot,
+} from "../types/session";
+import { WhiteboardLayoutEngine } from "../whiteboard/layoutEngine";
+import { createSessionStore, type WebSocketLike } from "./sessionStore";
+
+class MockWebSocket implements WebSocketLike {
+  readyState = 1; // OPEN
+  onopen: ((ev: unknown) => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onerror: ((ev: unknown) => void) | null = null;
+  onclose: ((ev: unknown) => void) | null = null;
+  readonly url: string;
+  readonly sent: ClientWsMessage[] = [];
+  closed = false;
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  send(data: string): void {
+    this.sent.push(JSON.parse(data) as ClientWsMessage);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.readyState = 3;
+    this.onclose?.({});
+  }
+
+  triggerOpen(): void {
+    this.readyState = 1;
+    this.onopen?.({});
+  }
+
+  receive(msg: ServerWsMessage): void {
+    this.onmessage?.({ data: JSON.stringify(msg) });
+  }
+}
+
+function createMockBoardApi() {
+  let sceneElements: ExcalidrawElement[] = [];
+  const files: BinaryFiles = {};
+
+  const updateScene = vi.fn((scene: { elements?: readonly ExcalidrawElement[] }) => {
+    if (scene.elements) {
+      sceneElements = Array.from(scene.elements);
+    }
+  });
+  const addFiles = vi.fn((incoming: BinaryFileData[]) => {
+    for (const file of incoming) {
+      files[file.id] = file;
+    }
+  });
+  const scrollToContent = vi.fn();
+
+  const api = {
+    updateScene,
+    addFiles,
+    getSceneElements: vi.fn(() => sceneElements),
+    getAppState: vi.fn(() => ({
+      scrollX: 0,
+      scrollY: 0,
+      width: 1400,
+      height: 900,
+      zoom: { value: 1 },
+    })),
+    getFiles: vi.fn(() => files),
+    scrollToContent,
+  } as unknown as ExcalidrawImperativeAPI;
+
+  return {
+    api,
+    updateScene,
+    addFiles,
+    scrollToContent,
+    getElements: () => sceneElements,
+  };
+}
+
+function makeSnapshot(overrides: Partial<SessionStateSnapshot> = {}): SessionStateSnapshot {
+  return {
+    session_id: "sess-1",
+    lecture_slug: "os-paging",
+    lecture_title: "Operating Systems: Paging",
+    language: "en",
+    mode: "main",
+    current_objective_index: 0,
+    current_objective_number: 1,
+    current_objective_title: "Virtual Address Translation",
+    total_objectives: 2,
+    completed_objective_numbers: [],
+    visual_step_index: 0,
+    total_visual_steps: 3,
+    active_branch: null,
+    branch_depth: 0,
+    active_canvas_ids: [],
+    board_summary: "",
+    compressed_summary: "",
+    rolling_turn_count: 0,
+    last_prompt_tokens: 1200,
+    last_handoff_filename: null,
+    last_board_filename: null,
+    restored_board_scene: null,
+    objectives: [
+      {
+        number: 1,
+        slug: "virtual-address-translation",
+        filename: "01-virtual-address-translation.md",
+        title: "Virtual Address Translation",
+        token_count: 600,
+        source_pages: [1, 2],
+      },
+      {
+        number: 2,
+        slug: "tlb-caching",
+        filename: "02-tlb-caching.md",
+        title: "TLB Caching",
+        token_count: 550,
+        source_pages: [3, 4],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function flushAsync(turns = 8): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+describe("sessionStore", () => {
+  it("connects, applies Beat 1 to WhiteboardLayoutEngine + Excalidraw API, and auto-sends NEXT_BEAT on TURN_DONE only when unpaused", async () => {
+    const sockets: MockWebSocket[] = [];
+    const board = createMockBoardApi();
+    const engine = new WhiteboardLayoutEngine();
+
+    const playResolvers: Array<(res: PlayBeatResult) => void> = [];
+    const audioPlayer = {
+      enqueueChunk: vi.fn(),
+      markBeatAudioComplete: vi.fn(),
+      playBeatSpeech: vi.fn(() => {
+        const d = createDeferred<PlayBeatResult>();
+        playResolvers.push(d.resolve);
+        return d.promise;
+      }),
+      replayLastBeat: vi.fn(async () => ({ aborted: false, usedFallback: false })),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      stopAll: vi.fn(() => {
+        while (playResolvers.length > 0) {
+          playResolvers.shift()?.({ aborted: true, usedFallback: false });
+        }
+      }),
+      setPlaybackRate: vi.fn(),
+      getPlaybackRate: vi.fn(() => 1 as const),
+      setMuted: vi.fn(),
+      isMuted: vi.fn(() => false),
+      hasReplayableBeat: vi.fn(() => true),
+    } as unknown as TutorAudioPlayer;
+
+    const initialSnapshot = makeSnapshot();
+    const useStore = createSessionStore({
+      engine,
+      audioPlayer,
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => initialSnapshot),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => initialSnapshot),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoardApi(board.api);
+    await useStore.getState().startNewSession("os-paging", "en");
+
+    expect(sockets).toHaveLength(1);
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+    ws.receive({ type: "SESSION_STATE", snapshot: initialSnapshot });
+
+    useStore.getState().startObjective(0);
+    expect(ws.sent[0]).toMatchObject({ type: "START_OBJECTIVE", objective_index: 0 });
+
+    ws.receive({ type: "TURN_STARTED", turn_id: "t1", prompt_tokens: 1350 });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b1",
+      beat_index: 0,
+      beat: {
+        beat_id: "b1",
+        speech_text: "A virtual address splits into VPN and offset.",
+        pause_ms: 200,
+        actions: [
+          {
+            type: "add_node",
+            id: "vpn_box",
+            kind: "box",
+            label: "Virtual Page Number",
+            zone: "left",
+          },
+        ],
+      },
+    });
+    ws.receive({ type: "BEAT_DONE", turn_id: "t1", beat_id: "b1", beat_index: 0 });
+    ws.receive({
+      type: "TURN_DONE",
+      turn_id: "t1",
+      committed_beat_count: 1,
+      objective_complete: false,
+    });
+    await flushAsync();
+
+    // Beat 1 drawn onto engine & Excalidraw API; NEXT_BEAT must NOT fire while b1 is still speaking.
+    expect(engine.getNodes().map((n) => n.semanticId)).toEqual(["vpn_box"]);
+    expect(board.updateScene).toHaveBeenCalled();
+    expect(ws.sent.filter((m) => m.type === "NEXT_BEAT")).toHaveLength(0);
+
+    // Finish Beat 1 speech while unpaused -> auto-sends NEXT_BEAT.
+    playResolvers.shift()?.({ aborted: false, usedFallback: false });
+    await flushAsync();
+    expect(ws.sent.filter((m) => m.type === "NEXT_BEAT")).toHaveLength(1);
+
+    // Now test paused behavior: while isPaused === true, TURN_DONE must NOT auto-send NEXT_BEAT.
+    ws.receive({ type: "TURN_STARTED", turn_id: "t2", prompt_tokens: 1420 });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t2",
+      beat_id: "b2",
+      beat_index: 0,
+      beat: {
+        beat_id: "b2",
+        speech_text: "The page table maps VPN to PFN.",
+        actions: [
+          {
+            type: "add_node",
+            id: "pt_box",
+            kind: "box",
+            label: "Page Table",
+            zone: "center",
+          },
+        ],
+      },
+    });
+    ws.receive({ type: "BEAT_DONE", turn_id: "t2", beat_id: "b2", beat_index: 0 });
+    ws.receive({
+      type: "TURN_DONE",
+      turn_id: "t2",
+      committed_beat_count: 1,
+      objective_complete: false,
+    });
+    await flushAsync();
+
+    useStore.getState().togglePause();
+    expect(useStore.getState().isPaused).toBe(true);
+
+    playResolvers.shift()?.({ aborted: false, usedFallback: false });
+    await flushAsync();
+
+    // Still only 1 NEXT_BEAT (none sent while paused).
+    expect(ws.sent.filter((m) => m.type === "NEXT_BEAT")).toHaveLength(1);
+  });
+
+  it("mid-turn interruption stops audio, drops unplayed b2/b3, ignores stale turn_id chunks, and sends CANCEL_TURN -> COMMITTED_BOARD_SYNC (b1 only + pointed) -> USER_TEXT", async () => {
+    const sockets: MockWebSocket[] = [];
+    const board = createMockBoardApi();
+    const engine = new WhiteboardLayoutEngine();
+
+    const playResolvers: Array<(res: PlayBeatResult) => void> = [];
+    const audioPlayer = {
+      enqueueChunk: vi.fn(),
+      markBeatAudioComplete: vi.fn(),
+      playBeatSpeech: vi.fn(() => {
+        const d = createDeferred<PlayBeatResult>();
+        playResolvers.push(d.resolve);
+        return d.promise;
+      }),
+      replayLastBeat: vi.fn(async () => ({ aborted: false, usedFallback: false })),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      stopAll: vi.fn(() => {
+        while (playResolvers.length > 0) {
+          playResolvers.shift()?.({ aborted: true, usedFallback: false });
+        }
+      }),
+      setPlaybackRate: vi.fn(),
+      getPlaybackRate: vi.fn(() => 1 as const),
+      setMuted: vi.fn(),
+      isMuted: vi.fn(() => false),
+      hasReplayableBeat: vi.fn(() => false),
+    } as unknown as TutorAudioPlayer;
+
+    const useStore = createSessionStore({
+      engine,
+      audioPlayer,
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot()),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot()),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoardApi(board.api);
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+    ws.receive({ type: "SESSION_STATE", snapshot: makeSnapshot() });
+
+    // Stream t1 with b1, b2, and b3 while b1 is still speaking.
+    ws.receive({ type: "TURN_STARTED", turn_id: "t1" });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b1",
+      beat: {
+        beat_id: "b1",
+        speech_text: "Here is the Page Table.",
+        actions: [
+          {
+            type: "add_table",
+            id: "pt",
+            headers: ["VPN", "PFN"],
+            rows: [
+              ["0", "5"],
+              ["1", "9"],
+            ],
+          },
+        ],
+      },
+    });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b2",
+      beat: {
+        beat_id: "b2",
+        speech_text: "Second beat should never draw.",
+        actions: [{ type: "add_node", id: "node_b2", kind: "box", label: "Beat 2 Node" }],
+      },
+    });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b3",
+      beat: {
+        beat_id: "b3",
+        speech_text: "Third beat should never draw.",
+        actions: [{ type: "add_node", id: "node_b3", kind: "box", label: "Beat 3 Node" }],
+      },
+    });
+    await flushAsync();
+
+    // Only b1 is drawn so far.
+    expect(engine.getNodes().map((n) => n.semanticId)).toEqual(["pt"]);
+
+    // Point at Page Table Row 2 and interrupt.
+    vi.mocked(audioPlayer.stopAll).mockClear();
+    useStore.getState().setPointedElement({
+      semanticId: "pt_r1_c0",
+      label: "Page Table Row 2",
+      kind: "table_cell",
+    });
+    useStore.getState().interruptAndSendText("Wait, explain this row");
+    await flushAsync();
+
+    expect(audioPlayer.stopAll).toHaveBeenCalledTimes(1);
+
+    // Late stale messages from t1 arrive after interruption -> must be completely ignored.
+    ws.receive({
+      type: "TTS_AUDIO_CHUNK",
+      turn_id: "t1",
+      beat_id: "b2",
+      media_type: "audio/wav",
+      audio_b64: btoa("late"),
+    });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b4",
+      beat: {
+        beat_id: "b4",
+        speech_text: "Late beat",
+        actions: [{ type: "add_node", id: "node_b4", kind: "box", label: "Late Node" }],
+      },
+    });
+    await flushAsync();
+
+    // Verify b2, b3, and late b4 were NEVER drawn onto engine/Excalidraw.
+    const nodeIds = engine.getNodes().map((n) => n.semanticId);
+    expect(nodeIds).toEqual(["pt"]);
+    expect(nodeIds).not.toContain("node_b2");
+    expect(nodeIds).not.toContain("node_b3");
+    expect(nodeIds).not.toContain("node_b4");
+    expect(audioPlayer.enqueueChunk).not.toHaveBeenCalled();
+
+    // Verify exact WS ordering: CANCEL_TURN -> COMMITTED_BOARD_SYNC -> USER_TEXT.
+    expect(ws.sent.map((m) => m.type)).toEqual([
+      "CANCEL_TURN",
+      "COMMITTED_BOARD_SYNC",
+      "USER_TEXT",
+    ]);
+
+    const syncMsg = ws.sent[1]!;
+    expect(syncMsg.type).toBe("COMMITTED_BOARD_SYNC");
+    if (syncMsg.type === "COMMITTED_BOARD_SYNC") {
+      expect(syncMsg.active_canvas_ids).toEqual(["pt"]);
+      expect(syncMsg.board_summary).toContain('[Pointing at: "Page Table Row 2" (pt_r1_c0)]');
+    }
+
+    const userMsg = ws.sent[2]!;
+    expect(userMsg).toMatchObject({
+      type: "USER_TEXT",
+      text: "Wait, explain this row",
+      pointed_element: {
+        semantic_id: "pt_r1_c0",
+        label: "Page Table Row 2",
+        kind: "table_cell",
+      },
+    });
+  });
+
+  it("keeps dual-canvas branch stack idempotent across close_branch beat + BRANCH_CLOSED WS event and direct returnFromBranch()", async () => {
+    const sockets: MockWebSocket[] = [];
+    const board = createMockBoardApi();
+    const engine = new WhiteboardLayoutEngine();
+
+    const audioPlayer = {
+      enqueueChunk: vi.fn(),
+      markBeatAudioComplete: vi.fn(),
+      playBeatSpeech: vi.fn(async () => ({ aborted: false, usedFallback: true })),
+      replayLastBeat: vi.fn(async () => ({ aborted: false, usedFallback: true })),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      stopAll: vi.fn(),
+      setPlaybackRate: vi.fn(),
+      getPlaybackRate: vi.fn(() => 1 as const),
+      setMuted: vi.fn(),
+      isMuted: vi.fn(() => false),
+      hasReplayableBeat: vi.fn(() => false),
+    } as unknown as TutorAudioPlayer;
+
+    const useStore = createSessionStore({
+      engine,
+      audioPlayer,
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot()),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot()),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoardApi(board.api);
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    // Draw Main Canvas node first.
+    ws.receive({ type: "TURN_STARTED", turn_id: "t1" });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b-main",
+      beat: {
+        beat_id: "b-main",
+        speech_text: "Main canvas node.",
+        actions: [{ type: "add_node", id: "main_node", kind: "box", label: "Main Memory" }],
+      },
+    });
+    await flushAsync();
+    const mainSnapshotIds = board.getElements().map((e) => e.id);
+    expect(mainSnapshotIds).toContain("main_node");
+
+    // Open branch "Fragmentation" + add 1 branch node.
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b-branch",
+      beat: {
+        beat_id: "b-branch",
+        speech_text: "Let us side-track into fragmentation.",
+        actions: [
+          { type: "open_branch", title: "Fragmentation" },
+          { type: "add_node", id: "frag_node", kind: "box", label: "Internal Fragmentation" },
+        ],
+      },
+    });
+    await flushAsync();
+
+    expect(engine.getBranchTitles()).toEqual(["Fragmentation"]);
+    expect(useStore.getState().activeBranchTitle).toBe("Fragmentation");
+    expect(engine.getNodes().map((n) => n.semanticId)).toEqual(["frag_node"]);
+
+    // Server emits BOTH a beat with close_branch AND a BRANCH_CLOSED WS message -> no double-pop!
+    ws.receive({
+      type: "BRANCH_CLOSED",
+      turn_id: "t1",
+      branch: {
+        branch_id: "br-1",
+        title: "Fragmentation",
+        opened_at: "2026-12-26T16:00:00Z",
+        saved_canvas_ids: ["main_node"],
+        saved_board_summary: "",
+        notes: [],
+      },
+    });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b-close",
+      beat: {
+        beat_id: "b-close",
+        speech_text: "Back to main canvas.",
+        actions: [{ type: "close_branch" }],
+      },
+    });
+    await flushAsync();
+
+    expect(engine.getBranchTitles()).toEqual([]);
+    expect(useStore.getState().activeBranchTitle).toBeNull();
+    expect(board.getElements().map((e) => e.id)).toEqual(mainSnapshotIds);
+
+    // Re-open branch and test direct returnFromBranch() button click + echoed BRANCH_CLOSED.
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b-branch-2",
+      beat: {
+        beat_id: "b-branch-2",
+        speech_text: "Another side track.",
+        actions: [
+          { type: "open_branch", title: "Page Size" },
+          { type: "add_node", id: "size_node", kind: "box", label: "4 KB Page" },
+        ],
+      },
+    });
+    await flushAsync();
+    expect(engine.getBranchTitles()).toEqual(["Page Size"]);
+
+    useStore.getState().returnFromBranch();
+    await flushAsync();
+    expect(ws.sent.some((m) => m.type === "RETURN_FROM_BRANCH")).toBe(true);
+
+    // Server echoes BRANCH_CLOSED back.
+    ws.receive({
+      type: "BRANCH_CLOSED",
+      branch: {
+        branch_id: "br-2",
+        title: "Page Size",
+        opened_at: "2026-12-26T16:01:00Z",
+        saved_canvas_ids: ["main_node"],
+        saved_board_summary: "",
+        notes: [],
+      },
+    });
+    await flushAsync();
+
+    expect(engine.getBranchTitles()).toEqual([]);
+    expect(useStore.getState().activeBranchTitle).toBeNull();
+    expect(board.getElements().map((e) => e.id)).toEqual(mainSnapshotIds);
+  });
+
+  it("switchLanguageAndResume('ar-EG') sends END_SESSION with board_scene, resumes via POST /api/sessions/resume, opens new WS, and restores saved board", async () => {
+    const sockets: MockWebSocket[] = [];
+    const board = createMockBoardApi();
+    const engine = new WhiteboardLayoutEngine();
+
+    const audioPlayer = {
+      enqueueChunk: vi.fn(),
+      markBeatAudioComplete: vi.fn(),
+      playBeatSpeech: vi.fn(async () => ({ aborted: false, usedFallback: true })),
+      replayLastBeat: vi.fn(async () => ({ aborted: false, usedFallback: true })),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      stopAll: vi.fn(),
+      setPlaybackRate: vi.fn(),
+      getPlaybackRate: vi.fn(() => 1 as const),
+      setMuted: vi.fn(),
+      isMuted: vi.fn(() => false),
+      hasReplayableBeat: vi.fn(() => false),
+    } as unknown as TutorAudioPlayer;
+
+    let capturedBoardScene: Record<string, unknown> | null = null;
+
+    const resumeSessionMock = vi.fn(async () =>
+      makeSnapshot({
+        session_id: "sess-ar-2",
+        language: "ar-EG",
+        restored_board_scene: capturedBoardScene,
+      }),
+    );
+
+    const useStore = createSessionStore({
+      engine,
+      audioPlayer,
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot({ session_id: "sess-en-1", language: "en" })),
+        resumeSession: resumeSessionMock,
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot()),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoardApi(board.api);
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws1 = sockets[0]!;
+    ws1.triggerOpen();
+
+    // Draw one node so board_scene has real semantic elements.
+    ws1.receive({ type: "TURN_STARTED", turn_id: "t1" });
+    ws1.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b1",
+      beat: {
+        beat_id: "b1",
+        speech_text: "Main memory box.",
+        actions: [{ type: "add_node", id: "ram_node", kind: "box", label: "Physical RAM" }],
+      },
+    });
+    await flushAsync();
+
+    // Initiate language switch to ar-EG.
+    const switchPromise = useStore.getState().switchLanguageAndResume("ar-EG");
+    await flushAsync();
+
+    const endMsg = ws1.sent.find((m) => m.type === "END_SESSION");
+    expect(endMsg).toBeDefined();
+    if (endMsg?.type === "END_SESSION") {
+      expect(endMsg.switch_to_language).toBe("ar-EG");
+      expect(endMsg.board_scene).toBeTruthy();
+      expect((endMsg.board_scene as { type?: string }).type).toBe("excalidraw");
+      capturedBoardScene = endMsg.board_scene as Record<string, unknown>;
+    }
+
+    const handoff: SessionHandoffMeta = {
+      session_id: "sess-en-1",
+      lecture_slug: "os-paging",
+      lecture_title: "Operating Systems: Paging",
+      language: "en",
+      current_objective_index: 0,
+      current_objective_number: 1,
+      completed_objective_numbers: [],
+      visual_step_index: 1,
+      mode: "ended",
+      reason: "session_end",
+      handoff_filename: "2026-12-26-os-paging-01.md",
+      board_filename: "2026-12-26-os-paging-01.excalidraw",
+      active_canvas_ids: ["ram_node"],
+      board_summary: "Nodes: Physical RAM (ram_node)",
+      compressed_summary: "",
+      token_count: 1200,
+      created_at: "2026-12-26T16:05:00Z",
+    };
+
+    ws1.receive({
+      type: "HANDOFF_WRITTEN",
+      handoff,
+      switch_to_language: "ar-EG",
+    });
+
+    await switchPromise;
+
+    expect(resumeSessionMock).toHaveBeenCalledWith({
+      handoff_filename: "2026-12-26-os-paging-01.md",
+      override_language: "ar-EG",
+    });
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1]!.url).toBe("ws://localhost/ws/session/sess-ar-2");
+    expect(useStore.getState().sessionId).toBe("sess-ar-2");
+    expect(useStore.getState().snapshot?.language).toBe("ar-EG");
+    expect(engine.getNodes().map((n) => n.semanticId)).toEqual(["ram_node"]);
+    expect(board.getElements().some((e) => e.id === "ram_node")).toBe(true);
+  });
+
+  it("exposes Task 4 alignment helpers: setPointedElement, setEquationMode, and clearLastError", () => {
+    const engine = new WhiteboardLayoutEngine();
+    const useStore = createSessionStore({ engine });
+
+    useStore.getState().setPointedElement({
+      semanticId: "n1",
+      label: "Node 1",
+      kind: "box",
+    });
+    expect(useStore.getState().pointedElement?.semanticId).toBe("n1");
+
+    useStore.getState().setEquationMode("svg");
+    expect(useStore.getState().equationMode).toBe("svg");
+    expect(engine.getEquationMode()).toBe("svg");
+
+    useStore.setState({ lastError: "Temporary error" });
+    useStore.getState().clearLastError();
+    expect(useStore.getState().lastError).toBeNull();
+  });
+});
