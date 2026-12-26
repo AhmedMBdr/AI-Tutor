@@ -115,6 +115,7 @@ export interface SessionStoreState {
   replayLastBeat: () => Promise<void>;
   switchLanguageAndResume: (targetLang?: SessionLanguage) => Promise<void>;
   endSession: () => Promise<void>;
+  leaveSession: () => void;
   saveCurrentBoard: (filename: string) => Promise<void>;
 }
 
@@ -999,6 +1000,32 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         }
         closeActiveSocket();
         set({ wsConnected: false, status: "idle" });
+      },
+
+      leaveSession: () => {
+        cancelLocalTurn(true);
+        audioPlayer.resume();
+        closeActiveSocket();
+        cancelledTurnIds.clear();
+        engine.reset();
+        syncEngineToBoard();
+        set({
+          sessionId: null,
+          snapshot: null,
+          wsConnected: false,
+          status: "idle",
+          isPaused: false,
+          pointedElement: null,
+          currentCaption: "",
+          activeBeatId: null,
+          activeTurnId: null,
+          branchStack: [],
+          activeBranchTitle: null,
+          lessonTrack: [],
+          lastHandoff: null,
+          lastError: null,
+          hasReplayableBeat: false,
+        });
       },
 
       saveCurrentBoard: async (filename) => {

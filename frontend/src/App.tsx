@@ -3,6 +3,7 @@ import { RefreshCw } from "lucide-react";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useSystemStore } from "./state/systemStore";
 import { usePrepStore } from "./state/prepStore";
+import { useSessionStore } from "./state/sessionStore";
 import { PrepView } from "./components/PrepView";
 import { TutorView } from "./components/TutorView";
 import { fetchSettings, saveSettings } from "./api/system";
@@ -64,6 +65,8 @@ export default function App() {
   const activeLesson = usePrepStore((s) => s.activeLesson);
   const setActiveView = usePrepStore((s) => s.setActiveView);
   const clearActiveLesson = usePrepStore((s) => s.clearActiveLesson);
+  const sessionSnapshot = useSessionStore((s) => s.snapshot);
+  const leaveSession = useSessionStore((s) => s.leaveSession);
 
   const [demoId, setDemoId] = useState<MockLessonId>("os_paging");
   const [beatIndex, setBeatIndex] = useState(0);
@@ -235,6 +238,7 @@ export default function App() {
   const isTutorVisible =
     activeView === "tutor" || (activeView === "whiteboard" && activeLesson !== null);
   const isSandboxVisible = activeView === "whiteboard" && activeLesson === null;
+  const displayLang = sessionSnapshot?.language ?? activeLesson?.language ?? "en";
 
   return (
     <div
@@ -290,6 +294,7 @@ export default function App() {
               role="tab"
               aria-selected={isSandboxVisible}
               onClick={() => {
+                leaveSession();
                 clearActiveLesson();
                 setActiveView("whiteboard");
               }}
@@ -359,6 +364,7 @@ export default function App() {
             </button>
           </div>
           <span
+            data-testid="top-bar-lang-pill"
             style={{
               fontSize: "11px",
               fontWeight: 600,
@@ -369,7 +375,7 @@ export default function App() {
               color: "var(--text-secondary)",
             }}
           >
-            {activeLesson?.language === "ar-EG" ? "ar-EG" : "EN"}
+            {displayLang === "ar-EG" ? "ar-EG" : "EN"}
           </span>
           {activeLesson && (
             <span
@@ -387,7 +393,7 @@ export default function App() {
                 whiteSpace: "nowrap",
               }}
             >
-              {activeLesson.title} · {activeLesson.language === "ar-EG" ? "ar-EG" : "EN"}
+              {activeLesson.title} · {displayLang === "ar-EG" ? "ar-EG" : "EN"}
             </span>
           )}
         </div>

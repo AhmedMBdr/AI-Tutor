@@ -814,17 +814,144 @@ describe("TutorView, LessonSidebar, Handoff Launcher & App integration", () => {
 
     render(<App />);
 
-    // With activeLesson set, TutorView is active (no sandbox toolbar).
+    // With activeLesson set, TutorView is active (no sandbox toolbar) and opens WS.
     await waitFor(() => {
       expect(screen.queryByTestId("sandbox-toolbar")).toBeNull();
+      expect(FakeWebSocket.instances).toHaveLength(1);
     });
+    const ws = FakeWebSocket.instances[0]!;
+    await act(async () => {
+      ws.triggerOpen();
+      await flushAsync();
+    });
+    expect(useSessionStore.getState().wsConnected).toBe(true);
 
-    // Clicking Whiteboard tab clears activeLesson and restores Phase 3 Sandbox.
+    // Clicking Whiteboard tab closes WS, resets session, clears activeLesson, and restores Phase 3 Sandbox.
     fireEvent.click(screen.getByRole("tab", { name: /^whiteboard$/i }));
 
+    expect(ws.closed).toBe(true);
+    expect(useSessionStore.getState().wsConnected).toBe(false);
+    expect(useSessionStore.getState().sessionId).toBeNull();
     expect(usePrepStore.getState().activeLesson).toBeNull();
     expect(usePrepStore.getState().activeView).toBe("whiteboard");
     expect(await screen.findByTestId("sandbox-toolbar")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /test draw/i })).toBeInTheDocument();
+  });
+
+  it("preserves_switched_language_and_equation_mode_across_remount_and_clears_state_on_back_to_lectures", async () => {
+    let createCalls = 0;
+    const enSnapshot = makeSnapshot({ session_id: "sess-en-remount", language: "en" });
+    const arSnapshot = makeSnapshot({ session_id: "sess-ar-remount", language: "ar-EG" });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/health" && method === "GET") {
+        return Promise.resolve(
+          jsonResponse({ ...healthyResponse, equation_render_mode: "svg" }),
+        );
+      }
+      if (url === "/api/settings" && method === "GET") {
+        return Promise.resolve(jsonResponse({ equation_render_mode: "unicode" }));
+      }
+      if (url === "/api/settings" && method === "POST") {
+        return Promise.resolve(jsonResponse({ equation_render_mode: "svg" }));
+      }
+      if (url === "/api/sessions" && method === "POST") {
+        createCalls += 1;
+        return Promise.resolve(jsonResponse(enSnapshot));
+      }
+      if (url === "/api/sessions/resume" && method === "POST") {
+        return Promise.resolve(jsonResponse(arSnapshot));
+      }
+      if (url === "/api/sessions" && method === "GET") {
+        return Promise.resolve(jsonResponse([]));
+      }
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([]));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    usePrepStore.setState({
+      activeView: "whiteboard",
+      activeLesson: {
+        slug: "virtual-memory-basics",
+        title: "Virtual Memory Basics",
+        language: "en",
+      },
+    });
+
+    const { unmount } = render(<App />);
+
+    await waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    });
+    const ws1 = FakeWebSocket.instances[0]!;
+    await act(async () => {
+      ws1.triggerOpen();
+      ws1.receive({ type: "SESSION_STATE", snapshot: enSnapshot });
+      await flushAsync();
+    });
+
+    // Switch equation mode to SVG.
+    fireEvent.click(screen.getByRole("button", { name: /^svg$/i }));
+    await waitFor(() => {
+      expect(useSessionStore.getState().equationMode).toBe("svg");
+    });
+
+    // Switch language EN -> ar-EG.
+    fireEvent.click(screen.getByRole("button", { name: /switch lang/i }));
+    await act(async () => {
+      ws1.receive({
+        type: "HANDOFF_WRITTEN",
+        handoff: { ...sampleHandoff, handoff_filename: "switch-remount.md" },
+        switch_to_language: "ar-EG",
+      });
+      await flushAsync(10);
+    });
+
+    await waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(2);
+    });
+    const ws2 = FakeWebSocket.instances[1]!;
+    await act(async () => {
+      ws2.triggerOpen();
+      ws2.receive({ type: "SESSION_STATE", snapshot: arSnapshot });
+      await flushAsync();
+    });
+
+    expect(screen.getByTestId("top-bar-lang-pill")).toHaveTextContent("ar-EG");
+    expect(usePrepStore.getState().activeLesson?.language).toBe("ar-EG");
+
+    // Navigate away to Prep Lecture and back to Live Tutor (remounts TutorView).
+    fireEvent.click(screen.getByRole("tab", { name: /prep lecture/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /live tutor/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("session-language-badge")).toHaveTextContent("ar-EG");
+    });
+    // Must NOT restart in "en" and must preserve SVG equation mode.
+    expect(createCalls).toBe(1);
+    expect(useSessionStore.getState().equationMode).toBe("svg");
+
+    // Clicking ← Lectures tears down session & clears engine/track state.
+    fireEvent.click(screen.getByRole("button", { name: /lectures/i }));
+    await act(async () => {
+      ws2.receive({
+        type: "HANDOFF_WRITTEN",
+        handoff: { ...sampleHandoff, handoff_filename: "end-back.md" },
+      });
+      await flushAsync(10);
+    });
+
+    await waitFor(() => {
+      expect(useSessionStore.getState().sessionId).toBeNull();
+    });
+    expect(useSessionStore.getState().lessonTrack).toEqual([]);
+    expect(useSessionStore.getState().currentCaption).toBe("");
+    expect(useSessionStore.getState().engine.getElements()).toEqual([]);
+
+    unmount();
   });
 });

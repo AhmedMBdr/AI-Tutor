@@ -43,6 +43,7 @@ export function TutorView() {
   const returnFromBranch = useSessionStore((s) => s.returnFromBranch);
   const switchLanguageAndResume = useSessionStore((s) => s.switchLanguageAndResume);
   const endSession = useSessionStore((s) => s.endSession);
+  const leaveSession = useSessionStore((s) => s.leaveSession);
 
   const [handoffs, setHandoffs] = useState<SessionHandoffMeta[]>([]);
   const [loadingHandoffs, setLoadingHandoffs] = useState(false);
@@ -78,11 +79,8 @@ export function TutorView() {
     if (startedLessonKeyRef.current === key) {
       return;
     }
-    if (
-      sessionId &&
-      snapshot?.lecture_slug === activeLesson.slug &&
-      snapshot?.language === activeLesson.language
-    ) {
+    // Preserve an already-running session for the same lecture even after an in-session language switch.
+    if (sessionId && snapshot?.lecture_slug === activeLesson.slug) {
       startedLessonKeyRef.current = key;
       return;
     }
@@ -95,7 +93,21 @@ export function TutorView() {
       .finally(() => {
         setStartingSession(false);
       });
-  }, [activeLesson, sessionId, snapshot?.language, snapshot?.lecture_slug, startNewSession]);
+  }, [activeLesson, sessionId, snapshot?.lecture_slug, startNewSession]);
+
+  // Keep prepStore.activeLesson.language synced after in-session language switches.
+  useEffect(() => {
+    if (
+      activeLesson &&
+      snapshot &&
+      snapshot.lecture_slug === activeLesson.slug &&
+      snapshot.language !== activeLesson.language
+    ) {
+      usePrepStore.setState({
+        activeLesson: { ...activeLesson, language: snapshot.language },
+      });
+    }
+  }, [activeLesson, snapshot]);
 
   // Fetch saved Obsidian handoffs + prepared lectures ONLY when showing the launcher.
   const showLauncher = !sessionId && !activeLesson && !startingSession;
@@ -146,12 +158,18 @@ export function TutorView() {
   const handleEquationModeChange = useCallback(
     async (nextMode: EquationRenderMode) => {
       setEquationMode(nextMode);
+      useSystemStore.setState((state) =>
+        state.health
+          ? { health: { ...state.health, equation_render_mode: nextMode } }
+          : state,
+      );
       try {
         const currentSettings = await fetchSettings();
         await saveSettings({
           ...currentSettings,
           equation_render_mode: nextMode,
         });
+        void useSystemStore.getState().refreshHealth();
       } catch {
         // Local mode change still applies even if settings persistence fails.
       }
@@ -160,21 +178,12 @@ export function TutorView() {
   );
 
   const handleBackToLauncher = useCallback(async () => {
-    if (wsConnected) {
+    if (wsConnected && snapshot?.mode !== "ended") {
       await endSession().catch(() => {});
     }
+    leaveSession();
     clearActiveLesson();
-    useSessionStore.setState({
-      sessionId: null,
-      snapshot: null,
-      wsConnected: false,
-      activeTurnId: null,
-      activeBeatId: null,
-      activeBranchTitle: null,
-      branchStack: [],
-      status: "idle",
-    });
-  }, [clearActiveLesson, endSession, wsConnected]);
+  }, [clearActiveLesson, endSession, leaveSession, snapshot?.mode, wsConnected]);
 
   const handleStartLecture = useCallback(
     async (slug: string, language: SessionLanguage) => {
