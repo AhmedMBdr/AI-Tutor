@@ -954,4 +954,47 @@ describe("TutorView, LessonSidebar, Handoff Launcher & App integration", () => {
 
     unmount();
   });
+
+  it("auto_sends_START_OBJECTIVE_once_when_fresh_main_mode_session_connects", async () => {
+    const freshMainSnapshot = makeSnapshot({
+      session_id: "sess-auto-1",
+      language: "en",
+      mode: "main",
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/sessions" && method === "POST") {
+        return Promise.resolve(jsonResponse(freshMainSnapshot));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    usePrepStore.setState({
+      activeView: "whiteboard",
+      activeLesson: {
+        slug: "virtual-memory-basics",
+        title: "Virtual Memory Basics",
+        language: "en",
+      },
+    });
+
+    render(<TutorView />);
+
+    await waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    });
+    const ws = FakeWebSocket.instances[0]!;
+
+    await act(async () => {
+      ws.triggerOpen();
+      ws.receive({ type: "SESSION_STATE", snapshot: freshMainSnapshot });
+      await flushAsync();
+    });
+
+    const startMsgs = ws.sent.filter((m) => m.type === "START_OBJECTIVE");
+    expect(startMsgs).toHaveLength(1);
+    expect(useSessionStore.getState().status).toBe("thinking");
+  });
 });

@@ -545,14 +545,21 @@ class SessionOrchestrator:
             )
         return objective_complete
 
-    def end_session(self, board_scene: dict[str, Any] | None = None) -> SessionHandoffMeta:
+    def end_session(
+        self,
+        board_scene: dict[str, Any] | None = None,
+        *,
+        reason: HandoffReason = "session_end",
+    ) -> SessionHandoffMeta:
         if board_scene is not None:
             self._save_board_scene(
                 board_scene,
                 objective_number=self.current_objective.number,
             )
+        if self.rolling_turns or self.closed_branch_notes:
+            self._compact_for_handoff(keep_recent=0)
         self.mode = "ended"
-        handoff = self._write_handoff("session_end", token_count=self.last_prompt_tokens)
+        handoff = self._write_handoff(reason, token_count=self.last_prompt_tokens)
         self._log_event(
             "session_ended",
             handoff_filename=handoff.handoff_filename,
@@ -651,9 +658,10 @@ class SessionRegistry:
         session_id: str,
         *,
         board_scene: dict[str, Any] | None = None,
+        reason: HandoffReason = "session_end",
     ) -> SessionHandoffMeta:
         orchestrator = self.get_session(session_id)
-        handoff = orchestrator.end_session(board_scene=board_scene)
+        handoff = orchestrator.end_session(board_scene=board_scene, reason=reason)
         self._sessions.pop(session_id, None)
         return handoff
 

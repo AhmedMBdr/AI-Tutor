@@ -11,6 +11,7 @@ from starlette.requests import HTTPConnection
 
 from app.models.session import (
     CreateSessionRequest,
+    HandoffReason,
     PointedContext,
     ResumeSessionRequest,
     SessionHandoffMeta,
@@ -345,14 +346,21 @@ async def session_websocket(
                 await turn_runner.cancel_active_turn()
                 switch_to_language = raw_msg.get("switch_to_language")
                 board_scene = raw_msg.get("board_scene")
+                handoff_reason: HandoffReason = (
+                    "language_switch"
+                    if switch_to_language in ("en", "ar-EG")
+                    else "session_end"
+                )
                 try:
                     handoff = registry.end_session(
                         session_id,
                         board_scene=board_scene if isinstance(board_scene, dict) else None,
+                        reason=handoff_reason,
                     )
                 except KeyError:
                     handoff = orchestrator.end_session(
                         board_scene=board_scene if isinstance(board_scene, dict) else None,
+                        reason=handoff_reason,
                     )
                 await safe_send(
                     {

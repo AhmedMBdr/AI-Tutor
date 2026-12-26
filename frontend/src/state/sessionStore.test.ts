@@ -1013,4 +1013,294 @@ describe("sessionStore", () => {
     expect(useStore.getState().activeTurnId).toBeNull();
     expect(ws.sent.filter((m) => m.type === "NEXT_BEAT")).toHaveLength(1);
   });
+
+  it("clears activeTurnId and unblocks Replay on turn-ending llm_unavailable ERROR while preserving activeTurnId on tts_unavailable", async () => {
+    const sockets: MockWebSocket[] = [];
+    const engine = new WhiteboardLayoutEngine();
+    const audioPlayer = {
+      enqueueChunk: vi.fn(),
+      markBeatAudioComplete: vi.fn(),
+      playBeatSpeech: vi.fn(async () => ({ aborted: false, usedFallback: true })),
+      replayLastBeat: vi.fn(async () => ({ aborted: false, usedFallback: false })),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      stopAll: vi.fn(),
+      setPlaybackRate: vi.fn(),
+      getPlaybackRate: vi.fn(() => 1 as const),
+      setMuted: vi.fn(),
+      isMuted: vi.fn(() => false),
+      hasReplayableBeat: vi.fn(() => true),
+    } as unknown as TutorAudioPlayer;
+
+    const useStore = createSessionStore({
+      engine,
+      audioPlayer,
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot()),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot()),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    ws.receive({ type: "TURN_STARTED", turn_id: "t-err" });
+    expect(useStore.getState().activeTurnId).toBe("t-err");
+    expect(useStore.getState().status).toBe("thinking");
+
+    // Non-fatal tts_unavailable must NOT clear activeTurnId.
+    ws.receive({
+      type: "ERROR",
+      turn_id: "t-err",
+      code: "tts_unavailable",
+      message: "Piper voice missing",
+      recoverable: true,
+    });
+    expect(useStore.getState().activeTurnId).toBe("t-err");
+    expect(useStore.getState().status).toBe("thinking");
+
+    // Turn-ending llm_unavailable must clear activeTurnId and leave "thinking" so controls/Replay never wedge.
+    ws.receive({
+      type: "ERROR",
+      turn_id: "t-err",
+      code: "llm_unavailable",
+      message: "llama-server crashed",
+      recoverable: true,
+    });
+    expect(useStore.getState().activeTurnId).toBeNull();
+    expect(useStore.getState().status).toBe("error");
+    expect(useStore.getState().lastError).toBe("llama-server crashed");
+
+    await useStore.getState().replayLastBeat();
+    expect(audioPlayer.replayLastBeat).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not double-pop depth-2 nested branches on BRANCH_CLOSED + close_branch beat or returnFromBranch() + echoed BRANCH_CLOSED", async () => {
+    const sockets: MockWebSocket[] = [];
+    const board = createMockBoardApi();
+    const engine = new WhiteboardLayoutEngine();
+
+    const audioPlayer = {
+      enqueueChunk: vi.fn(),
+      markBeatAudioComplete: vi.fn(),
+      playBeatSpeech: vi.fn(async () => ({ aborted: false, usedFallback: true })),
+      replayLastBeat: vi.fn(async () => ({ aborted: false, usedFallback: true })),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      stopAll: vi.fn(),
+      setPlaybackRate: vi.fn(),
+      getPlaybackRate: vi.fn(() => 1 as const),
+      setMuted: vi.fn(),
+      isMuted: vi.fn(() => false),
+      hasReplayableBeat: vi.fn(() => false),
+    } as unknown as TutorAudioPlayer;
+
+    const useStore = createSessionStore({
+      engine,
+      audioPlayer,
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot()),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot()),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoardApi(board.api);
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    // Open outer branch "A", then inner branch "B".
+    ws.receive({ type: "TURN_STARTED", turn_id: "t1" });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b-open-a",
+      beat: {
+        beat_id: "b-open-a",
+        speech_text: "Open branch A.",
+        actions: [
+          { type: "open_branch", title: "A" },
+          { type: "add_node", id: "node_a", kind: "box", label: "Branch A" },
+        ],
+      },
+    });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b-open-b",
+      beat: {
+        beat_id: "b-open-b",
+        speech_text: "Open nested branch B.",
+        actions: [
+          { type: "open_branch", title: "B" },
+          { type: "add_node", id: "node_b", kind: "box", label: "Branch B" },
+        ],
+      },
+    });
+    await flushAsync();
+    expect(engine.getBranchTitles()).toEqual(["A", "B"]);
+
+    // Case 1: WS emits BRANCH_CLOSED("B") followed by beat containing close_branch -> only "B" pops!
+    ws.receive({
+      type: "BRANCH_CLOSED",
+      turn_id: "t1",
+      branch: {
+        branch_id: "br-b",
+        title: "B",
+        opened_at: "2026-12-26T16:10:00Z",
+        saved_canvas_ids: ["node_a"],
+        saved_board_summary: "",
+        notes: [],
+      },
+    });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b-close-b",
+      beat: {
+        beat_id: "b-close-b",
+        speech_text: "Back to branch A.",
+        actions: [{ type: "close_branch" }],
+      },
+    });
+    await flushAsync();
+
+    expect(engine.getBranchTitles()).toEqual(["A"]);
+    expect(useStore.getState().activeBranchTitle).toBe("A");
+    expect(engine.getNodes().map((n) => n.semanticId)).toEqual(["node_a"]);
+
+    // Case 2: Re-open "B", click returnFromBranch(), then server echoes BRANCH_CLOSED("B") -> only "B" pops!
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      beat_id: "b-reopen-b",
+      beat: {
+        beat_id: "b-reopen-b",
+        speech_text: "Re-open nested branch B.",
+        actions: [
+          { type: "open_branch", title: "B" },
+          { type: "add_node", id: "node_b2", kind: "box", label: "Branch B2" },
+        ],
+      },
+    });
+    await flushAsync();
+    expect(engine.getBranchTitles()).toEqual(["A", "B"]);
+
+    useStore.getState().returnFromBranch();
+    await flushAsync();
+    expect(engine.getBranchTitles()).toEqual(["A"]);
+
+    ws.receive({
+      type: "BRANCH_CLOSED",
+      branch: {
+        branch_id: "br-b2",
+        title: "B",
+        opened_at: "2026-12-26T16:11:00Z",
+        saved_canvas_ids: ["node_a"],
+        saved_board_summary: "",
+        notes: [],
+      },
+    });
+    await flushAsync();
+
+    expect(engine.getBranchTitles()).toEqual(["A"]);
+    expect(useStore.getState().activeBranchTitle).toBe("A");
+    expect(engine.getNodes().map((n) => n.semanticId)).toEqual(["node_a"]);
+  });
+
+  it("leaveSession() settles pendingLanguageSwitch so a later session's HANDOFF_WRITTEN cannot trigger resumeFromHandoff", async () => {
+    const sockets: MockWebSocket[] = [];
+    const engine = new WhiteboardLayoutEngine();
+    const resumeSessionMock = vi.fn(async () =>
+      makeSnapshot({ session_id: "sess-unexpected-resume", language: "ar-EG" }),
+    );
+    let createCount = 0;
+
+    const useStore = createSessionStore({
+      engine,
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => {
+          createCount += 1;
+          return makeSnapshot({ session_id: `sess-${createCount}`, language: "en" });
+        }),
+        resumeSession: resumeSessionMock,
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot()),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws1 = sockets[0]!;
+    ws1.triggerOpen();
+
+    // Start an in-flight language switch, then leaveSession() before HANDOFF_WRITTEN arrives.
+    const switchPromise = useStore.getState().switchLanguageAndResume("ar-EG");
+    let switchError: Error | null = null;
+    const handled = switchPromise.catch((err: Error) => {
+      switchError = err;
+    });
+
+    useStore.getState().leaveSession();
+    await Promise.race([handled, new Promise((resolve) => setTimeout(resolve, 50))]);
+    expect(switchError).toBeInstanceOf(Error);
+
+    // Start a new session and receive a normal HANDOFF_WRITTEN -> must NOT trigger resumeFromHandoff!
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws2 = sockets[1]!;
+    ws2.triggerOpen();
+
+    ws2.receive({
+      type: "HANDOFF_WRITTEN",
+      handoff: {
+        session_id: "sess-2",
+        lecture_slug: "os-paging",
+        lecture_title: "Operating Systems: Paging",
+        language: "en",
+        current_objective_index: 0,
+        current_objective_number: 1,
+        completed_objective_numbers: [],
+        visual_step_index: 0,
+        mode: "main",
+        reason: "context_budget_75pct",
+        handoff_filename: "2026-12-26-os-paging-01.md",
+        board_filename: null,
+        active_canvas_ids: [],
+        board_summary: "",
+        compressed_summary: "",
+        token_count: 3500,
+        created_at: "2026-12-26T16:12:00Z",
+      },
+      switch_to_language: null,
+    });
+    await flushAsync();
+
+    expect(resumeSessionMock).not.toHaveBeenCalled();
+    expect(useStore.getState().sessionId).toBe("sess-2");
+  });
 });

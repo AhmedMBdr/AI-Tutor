@@ -146,6 +146,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
   let draining = false;
   let workQueue: WorkItem[] = [];
   let cancelledTurnIds = new Set<string>();
+  const wsClosedBranchCountByTurn = new Map<string, number>();
   let turnDonePending: { turnId: string; objectiveComplete: boolean } | null = null;
   let pendingAutoNextBeat = false;
   let pendingLanguageSwitch: {
@@ -241,6 +242,16 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         // Ignore already-closed sockets.
       }
     }
+    if (pendingLanguageSwitch) {
+      const pending = pendingLanguageSwitch;
+      pendingLanguageSwitch = null;
+      pending.reject(new Error("Session closed"));
+    }
+    if (pendingEndSessionResolve) {
+      const resolve = pendingEndSessionResolve;
+      pendingEndSessionResolve = null;
+      resolve();
+    }
   };
 
   return create<SessionStoreState>((set, get) => {
@@ -259,6 +270,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       }
       cancelFence += 1;
       workQueue = [];
+      wsClosedBranchCountByTurn.clear();
       turnDonePending = null;
       pendingAutoNextBeat = false;
       audioPlayer.stopAll();
@@ -281,10 +293,13 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       });
     };
 
-    const applyBranchCloseIdempotent = async (title?: string) => {
+    const applyBranchCloseIdempotent = async (title?: string): Promise<boolean> => {
       const titles = engine.getBranchTitles();
       if (titles.length === 0) {
-        return;
+        return false;
+      }
+      if (title && titles[titles.length - 1] !== title) {
+        return false;
       }
       const closingTitle = title ?? titles[titles.length - 1]!;
       const res = await engine.applyActions([{ type: "close_branch" }]);
@@ -296,6 +311,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         branchTitle: closingTitle,
         inBranch: false,
       });
+      return true;
     };
 
     const maybeFinishTurn = () => {
@@ -354,7 +370,13 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           }
 
           if (item.kind === "branch_close") {
-            await applyBranchCloseIdempotent(item.branch.title);
+            const closed = await applyBranchCloseIdempotent(item.branch.title);
+            if (closed && item.turnId) {
+              wsClosedBranchCountByTurn.set(
+                item.turnId,
+                (wsClosedBranchCountByTurn.get(item.turnId) ?? 0) + 1,
+              );
+            }
             continue;
           }
 
@@ -367,6 +389,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
 
           const filteredActions: WhiteboardAction[] = [];
           const simulatedStack = [...engine.getBranchTitles()];
+          let wsCloseCredits = wsClosedBranchCountByTurn.get(turnId) ?? 0;
           let openedBranchTitle: string | null = null;
           let closedBranchTitle: string | null = null;
 
@@ -381,6 +404,10 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
               simulatedStack.push(action.title);
               openedBranchTitle = action.title;
             } else if (action.type === "close_branch") {
+              if (wsCloseCredits > 0) {
+                wsCloseCredits -= 1;
+                continue;
+              }
               if (simulatedStack.length === 0) {
                 continue;
               }
@@ -388,6 +415,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
             }
             filteredActions.push(action);
           }
+          wsClosedBranchCountByTurn.delete(turnId);
 
           const layoutResult = await engine.applyActions(filteredActions);
           if (myFence !== cancelFence || turnId !== get().activeTurnId) {
@@ -620,9 +648,21 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           if (msg.turn_id && cancelledTurnIds.has(msg.turn_id)) {
             return;
           }
+          if (msg.code === "tts_unavailable") {
+            set({
+              lastError: msg.message,
+              status: msg.recoverable === false ? "error" : get().status,
+            });
+            return;
+          }
+          const hadActiveTurn = get().activeTurnId !== null;
+          if (hadActiveTurn) {
+            cancelLocalTurn(true);
+          }
           set({
             lastError: msg.message,
-            status: msg.recoverable === false ? "error" : get().status,
+            activeTurnId: null,
+            status: msg.recoverable === false || hadActiveTurn ? "error" : "idle",
           });
           return;
         }

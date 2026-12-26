@@ -533,7 +533,7 @@ class TurnRunner:
         except (ProviderCancelledError, asyncio.CancelledError):
             if not self._cancelling and not self._closing:
                 await self._emit({"type": "TURN_CANCELLED", "turn_id": turn_id})
-        except ProviderUnavailableError as exc:
+        except (ProviderUnavailableError, ModelNotInstalledError) as exc:
             if not cancel_event.is_set() and not self._closing:
                 await self._emit(
                     {
@@ -544,6 +544,19 @@ class TurnRunner:
                         "recoverable": True,
                     }
                 )
+                await self._emit({"type": "TURN_CANCELLED", "turn_id": turn_id})
+        except Exception as exc:
+            if not cancel_event.is_set() and not self._closing:
+                await self._emit(
+                    {
+                        "type": "ERROR",
+                        "turn_id": turn_id,
+                        "code": "llm_error",
+                        "message": str(exc) or exc.__class__.__name__,
+                        "recoverable": True,
+                    }
+                )
+                await self._emit({"type": "TURN_CANCELLED", "turn_id": turn_id})
         finally:
             if self.active_turn_id == turn_id and not self._cancelling:
                 self.active_task = None

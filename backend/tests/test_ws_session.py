@@ -596,3 +596,127 @@ def test_end_and_switch_language_handoff_resume_roundtrip(tmp_path: Path):
             assert client.get("/api/sessions").status_code == 400
     finally:
         app.dependency_overrides.clear()
+
+
+def test_end_session_compacts_uncompacted_dialogue_and_closed_branch_notes_below_75pct(
+    tmp_path: Path,
+):
+    _, store = _seed_test_vault(tmp_path)
+    reply_main = (
+        '{"topic":"Paging","beats":[{"beat_id":"b1","speech_text":"Virtual address splits into VPN and offset.",'
+        '"actions":[{"type":"add_node","id":"va","kind":"box","label":"VA"}]}]}'
+    )
+    reply_open_branch = (
+        '{"topic":"Paging","beats":[{"beat_id":"b2","speech_text":"Opening a side board on page faults.",'
+        '"actions":[{"type":"open_branch","title":"Page Faults"},'
+        '{"type":"add_node","id":"pf","kind":"box","label":"Page Fault"}]}]}'
+    )
+    llm = _ScriptedLLMProvider(streams=[[reply_main], [reply_open_branch]])
+    tts = _FakeTTSProvider()
+    stt = _FakeSTTProvider()
+    session_registry = SessionRegistry(store)
+    provider_registry = _FakeProviderRegistry(llm, tts, stt)
+
+    app.dependency_overrides[get_session_registry] = lambda: session_registry
+    app.dependency_overrides[get_ws_provider_registry] = lambda: provider_registry
+    try:
+        with TestClient(app) as client:
+            session_id = client.post(
+                "/api/sessions", json={"lecture_slug": "os-paging", "language": "en"}
+            ).json()["session_id"]
+
+            with client.websocket_connect(f"/ws/session/{session_id}") as ws:
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+
+                # One short user turn + one opened-and-closed branch, well below 75% auto-handoff threshold.
+                ws.send_json({"type": "USER_TEXT", "text": "Explain VPN and offset briefly."})
+                _receive_until(ws, "TURN_DONE")
+                state1 = ws.receive_json()
+                assert state1["snapshot"]["compressed_summary"] == ""
+
+                ws.send_json({"type": "USER_TEXT", "text": "Can we branch to page faults?"})
+                _receive_until(ws, "TURN_DONE")
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+
+                ws.send_json({"type": "RETURN_FROM_BRANCH"})
+                assert ws.receive_json()["type"] == "BRANCH_CLOSED"
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+
+                ws.send_json({"type": "END_SESSION", "switch_to_language": "ar-EG"})
+                handoff_msg = ws.receive_json()
+                assert handoff_msg["type"] == "HANDOFF_WRITTEN"
+                handoff = handoff_msg["handoff"]
+                assert handoff["reason"] == "language_switch"
+                assert handoff["compressed_summary"].strip() != ""
+                assert "Page Faults" in handoff["compressed_summary"]
+                handoff_filename = handoff["handoff_filename"]
+
+            resumed = client.post(
+                "/api/sessions/resume",
+                json={"handoff_filename": handoff_filename, "override_language": "ar-EG"},
+            )
+            assert resumed.status_code == 200
+            resumed_snap = resumed.json()
+            assert resumed_snap["compressed_summary"] == handoff["compressed_summary"]
+            assert "VPN" in resumed_snap["compressed_summary"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+class _ErrorLLMProvider(LLMProvider):
+    def __init__(self, exc: Exception) -> None:
+        self._exc = exc
+
+    @property
+    def provider_id(self) -> str:
+        return "local_llama"
+
+    async def complete(
+        self, request: LLMRequest, cancel_event: asyncio.Event | None = None
+    ) -> LLMResponse:
+        raise self._exc
+
+    async def stream(
+        self, request: LLMRequest, cancel_event: asyncio.Event | None = None
+    ) -> AsyncIterator[LLMStreamChunk]:
+        raise self._exc
+        yield LLMStreamChunk(text="", is_final=True)  # pragma: no cover
+
+
+def test_ws_unexpected_llm_exception_emits_error_and_turn_cancelled(tmp_path: Path):
+    _, store = _seed_test_vault(tmp_path)
+    llm = _ErrorLLMProvider(RuntimeError("llama socket reset mid-stream"))
+    tts = _FakeTTSProvider()
+    stt = _FakeSTTProvider()
+    session_registry = SessionRegistry(store)
+    provider_registry = _FakeProviderRegistry(llm, tts, stt)
+
+    app.dependency_overrides[get_session_registry] = lambda: session_registry
+    app.dependency_overrides[get_ws_provider_registry] = lambda: provider_registry
+    try:
+        with TestClient(app) as client:
+            session_id = client.post(
+                "/api/sessions", json={"lecture_slug": "os-paging", "language": "en"}
+            ).json()["session_id"]
+
+            with client.websocket_connect(f"/ws/session/{session_id}") as ws:
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+                ws.send_json({"type": "START_OBJECTIVE"})
+
+                turn_started = ws.receive_json()
+                assert turn_started["type"] == "TURN_STARTED"
+                time.sleep(0.05)
+                ws.send_json({"type": "RETURN_FROM_BRANCH"})
+                msgs = _receive_until(ws, "SESSION_STATE")
+
+                error_msgs = [m for m in msgs if m["type"] == "ERROR"]
+                cancelled_msgs = [m for m in msgs if m["type"] == "TURN_CANCELLED"]
+                assert len(error_msgs) == 1
+                assert error_msgs[0]["turn_id"] == turn_started["turn_id"]
+                assert error_msgs[0]["code"] == "llm_error"
+                assert "llama socket reset mid-stream" in error_msgs[0]["message"]
+                assert error_msgs[0]["recoverable"] is True
+                assert len(cancelled_msgs) == 1
+                assert cancelled_msgs[0]["turn_id"] == turn_started["turn_id"]
+    finally:
+        app.dependency_overrides.clear()

@@ -26,8 +26,10 @@ export function TutorView() {
   const sessionId = useSessionStore((s) => s.sessionId);
   const snapshot = useSessionStore((s) => s.snapshot);
   const wsConnected = useSessionStore((s) => s.wsConnected);
+  const status = useSessionStore((s) => s.status);
   const activeTurnId = useSessionStore((s) => s.activeTurnId);
   const activeBranchTitle = useSessionStore((s) => s.activeBranchTitle);
+  const lessonTrack = useSessionStore((s) => s.lessonTrack);
   const equationMode = useSessionStore((s) => s.equationMode);
   const lastHandoff = useSessionStore((s) => s.lastHandoff);
   const lastError = useSessionStore((s) => s.lastError);
@@ -51,7 +53,7 @@ export function TutorView() {
   const [startingSession, setStartingSession] = useState(false);
 
   const startedLessonKeyRef = useRef<string | null>(null);
-  const autoStartedObjectiveRef = useRef<string | null>(null);
+  const autoStartedSessionIdRef = useRef<string | null>(null);
 
   // Clean up board API & pointer state on unmount.
   useEffect(() => {
@@ -141,19 +143,33 @@ export function TutorView() {
     };
   }, [showLauncher, loadLectures]);
 
-  // Auto-start Objective 1 when a newly created idle session connects.
+  // Auto-start the active objective once when a fresh main-mode session connects.
   useEffect(() => {
+    if (!sessionId) {
+      autoStartedSessionIdRef.current = null;
+      return;
+    }
     if (
       wsConnected &&
-      sessionId &&
-      snapshot?.mode === "idle" &&
-      activeTurnId === null &&
-      autoStartedObjectiveRef.current !== sessionId
+      snapshot &&
+      snapshot.mode === "main" &&
+      !activeTurnId &&
+      status === "idle" &&
+      lessonTrack.length === 0 &&
+      autoStartedSessionIdRef.current !== sessionId
     ) {
-      autoStartedObjectiveRef.current = sessionId;
+      autoStartedSessionIdRef.current = sessionId;
       startObjective();
     }
-  }, [wsConnected, sessionId, snapshot?.mode, activeTurnId, startObjective]);
+  }, [
+    wsConnected,
+    sessionId,
+    snapshot,
+    activeTurnId,
+    status,
+    lessonTrack.length,
+    startObjective,
+  ]);
 
   const handleEquationModeChange = useCallback(
     async (nextMode: EquationRenderMode) => {
