@@ -1,0 +1,58 @@
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+OcrModeChoice = Literal["standard", "scanned_arabic"]
+VisionModeChoice = Literal[
+    "auto",
+    "local_llama_vision",
+    "openai_compatible_vision",
+    "gemini_free_vision",
+    "skip",
+]
+PrepStage = Literal[
+    "extracting",
+    "describing_diagrams",
+    "building_objectives",
+    "ready",
+    "failed",
+]
+
+
+class ExtractedDiagram(BaseModel):
+    diagram_id: str
+    filename: str
+    page_number: int | None = None
+    caption: str = ""
+
+
+class ExtractionResult(BaseModel):
+    markdown: str
+    diagrams: list[ExtractedDiagram] = Field(default_factory=list)
+    page_count: int = 0
+    ocr_engine_used: str = ""
+    worker_pid: int | None = None
+    peak_rss_mb: float | None = None
+
+
+class PrepJobStatus(BaseModel):
+    job_id: str
+    stage: PrepStage
+    progress: float
+    source_filename: str
+    lecture_slug: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    error: str | None = None
+    ocr_engine_used: str = ""
+    peak_rss_mb: float | None = None
+
+
+class ObjectiveUpdateRequest(BaseModel):
+    title: str
+    source_pages: list[int] = Field(default_factory=list)
+    concepts_md: str
+    code_and_equations: list[str] = Field(default_factory=list)
+    diagram_refs: list[str] = Field(default_factory=list)
+    visual_sequence: list[str] = Field(default_factory=list)
+    quiz_prompt: str
+    quiz_rubric: list[str] = Field(default_factory=list)
