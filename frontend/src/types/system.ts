@@ -1,3 +1,5 @@
+export type EquationRenderMode = "unicode" | "svg";
+
 export interface ProviderSettings {
   llm_provider: "local_llama" | "openai_compatible";
   llm_base_url: string;
@@ -37,6 +39,7 @@ export interface AppSettings {
   stt_cache_root: string;
   docling_cache_dir: string;
   piper_voices_dir: string;
+  equation_render_mode?: EquationRenderMode;
   providers: ProviderSettings;
 }
 
@@ -77,4 +80,5 @@ export interface HealthResponse {
   stt: Record<string, AssetStatus>;
   tts: Record<string, AssetStatus>;
   active_providers: ActiveProvidersSummary;
+  equation_render_mode?: EquationRenderMode;
 }

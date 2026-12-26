@@ -13,6 +13,7 @@
     "@excalidraw/excalidraw": "^0.18.1",
     "@ricky0123/vad-web": "^0.0.31",
     "lucide-react": "^1.96.0",
+    "mathjax-full": "3.2.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "zustand": "^5.1.1"
