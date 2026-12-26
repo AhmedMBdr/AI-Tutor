@@ -568,4 +568,40 @@ describe("PrepView", () => {
 
     expect(pollCount).toBe(0);
   });
+
+  it("renders diagram caption and notes without an img element when diagram filename is empty", async () => {
+    const detailWithoutThumb: LectureDetail = {
+      ...sampleLectureDetail,
+      diagrams: [
+        {
+          ...sampleLectureDetail.diagrams[0]!,
+          filename: "",
+          caption: "Greedy choice diagram",
+          summary: "Shows optimal substructure without an extracted image.",
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([sampleLectureSummary]));
+      }
+      if (url === "/api/lectures/virtual-memory-basics" && method === "GET") {
+        return Promise.resolve(jsonResponse(detailWithoutThumb));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    const { container } = render(<PrepView />);
+    const lectureBtn = await screen.findByRole("button", { name: /virtual memory basics/i });
+    fireEvent.click(lectureBtn);
+
+    expect(await screen.findByText("Greedy choice diagram")).toBeInTheDocument();
+    expect(
+      screen.getByText("Shows optimal substructure without an extracted image."),
+    ).toBeInTheDocument();
+    expect(container.querySelector("img")).toBeNull();
+  });
 });

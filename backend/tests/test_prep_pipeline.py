@@ -239,6 +239,25 @@ def test_strip_think_blocks_and_token_cap_trimming():
     assert capped.quiz_prompt == "Explain x."
     assert capped.quiz_rubric == ["Mentions y and z"]
 
+    oversized_quiz = ObjectiveChunk(
+        number=2,
+        slug="oversized-quiz",
+        title="Very Long Title " * 200,
+        source_pages=[1],
+        concepts_md="Concepts.",
+        code_and_equations=[],
+        diagram_refs=[],
+        visual_sequence=[],
+        quiz_prompt="Explain every single step of the algorithm in full detail. " * 250,
+        quiz_rubric=[
+            "Rubric criterion A with lengthy justification. " * 150,
+            "Rubric criterion B with lengthy justification. " * 150,
+        ],
+    )
+    capped_quiz = enforce_objective_token_cap(oversized_quiz, max_tokens=MAX_OBJECTIVE_TOKENS)
+    assert capped_quiz.token_count <= MAX_OBJECTIVE_TOKENS
+    assert capped_quiz.title != ""
+
 
 async def test_build_objectives_retries_bad_json_and_fails_on_second_invalid():
     valid_payload = json.dumps(

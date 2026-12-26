@@ -58,6 +58,47 @@ def _trim_text_to_fit(
     return best
 
 
+def _trim_list_field(
+    candidate: ObjectiveChunk,
+    field_name: str,
+    max_tokens: int,
+) -> tuple[ObjectiveChunk, int]:
+    items = list(getattr(candidate, field_name))
+    tokens = estimate_tokens(render_objective_text_for_budget(candidate))
+    while items and tokens > max_tokens:
+        last = items.pop()
+        probe = candidate.model_copy(update={field_name: items})
+        if estimate_tokens(render_objective_text_for_budget(probe)) <= max_tokens:
+            def _item_fits(snippet: str) -> bool:
+                trial = items + ([snippet] if snippet else [])
+                p = candidate.model_copy(update={field_name: trial})
+                return estimate_tokens(render_objective_text_for_budget(p)) <= max_tokens
+
+            fitted = _trim_text_to_fit(last, _item_fits)
+            if fitted:
+                items.append(fitted)
+            candidate = candidate.model_copy(update={field_name: items})
+            tokens = estimate_tokens(render_objective_text_for_budget(candidate))
+            break
+        candidate = probe
+        tokens = estimate_tokens(render_objective_text_for_budget(candidate))
+    return candidate, tokens
+
+
+def _trim_str_field(
+    candidate: ObjectiveChunk,
+    field_name: str,
+    max_tokens: int,
+) -> tuple[ObjectiveChunk, int]:
+    def _field_fits(text: str) -> bool:
+        probe = candidate.model_copy(update={field_name: text})
+        return estimate_tokens(render_objective_text_for_budget(probe)) <= max_tokens
+
+    trimmed = _trim_text_to_fit(getattr(candidate, field_name), _field_fits)
+    candidate = candidate.model_copy(update={field_name: trimmed})
+    return candidate, estimate_tokens(render_objective_text_for_budget(candidate))
+
+
 def enforce_objective_token_cap(
     obj: ObjectiveChunk,
     max_tokens: int = MAX_OBJECTIVE_TOKENS,
@@ -72,33 +113,19 @@ def enforce_objective_token_cap(
     without_concepts = candidate.model_copy(update={"concepts_md": ""})
     if estimate_tokens(render_objective_text_for_budget(without_concepts)) > max_tokens:
         for field_name in ("code_and_equations", "visual_sequence"):
-            items = list(getattr(candidate, field_name))
-            while items and tokens > max_tokens:
-                last = items.pop()
-                probe = candidate.model_copy(update={field_name: items})
-                if estimate_tokens(render_objective_text_for_budget(probe)) <= max_tokens:
-                    def _item_fits(snippet: str) -> bool:
-                        trial = items + ([snippet] if snippet else [])
-                        p = candidate.model_copy(update={field_name: trial})
-                        return estimate_tokens(render_objective_text_for_budget(p)) <= max_tokens
-
-                    fitted = _trim_text_to_fit(last, _item_fits)
-                    if fitted:
-                        items.append(fitted)
-                    candidate = candidate.model_copy(update={field_name: items})
-                    tokens = estimate_tokens(render_objective_text_for_budget(candidate))
-                    break
-                candidate = probe
-                tokens = estimate_tokens(render_objective_text_for_budget(candidate))
+            candidate, tokens = _trim_list_field(candidate, field_name, max_tokens)
             if tokens <= max_tokens:
                 return candidate.model_copy(update={"token_count": tokens})
 
     # Trim concepts_md to fit within the remaining budget while preserving title, quiz, and rubric.
-    def _concepts_fit(text: str) -> bool:
-        probe = candidate.model_copy(update={"concepts_md": text})
-        return estimate_tokens(render_objective_text_for_budget(probe)) <= max_tokens
+    candidate, tokens = _trim_str_field(candidate, "concepts_md", max_tokens)
+    if tokens <= max_tokens:
+        return candidate.model_copy(update={"token_count": tokens})
 
-    trimmed_concepts = _trim_text_to_fit(candidate.concepts_md, _concepts_fit)
-    candidate = candidate.model_copy(update={"concepts_md": trimmed_concepts})
-    tokens = estimate_tokens(render_objective_text_for_budget(candidate))
+    # Fallback: trim quiz_rubric, quiz_prompt, then title so token_count is always <= max_tokens.
+    candidate, tokens = _trim_list_field(candidate, "quiz_rubric", max_tokens)
+    if tokens > max_tokens:
+        candidate, tokens = _trim_str_field(candidate, "quiz_prompt", max_tokens)
+    if tokens > max_tokens:
+        candidate, tokens = _trim_str_field(candidate, "title", max_tokens)
     return candidate.model_copy(update={"token_count": tokens})

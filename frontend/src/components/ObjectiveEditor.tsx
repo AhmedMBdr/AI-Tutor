@@ -419,18 +419,20 @@ export function ObjectiveEditor({
                           alignItems: "flex-start",
                         }}
                       >
-                        <img
-                          src={lectureAssetUrl(lectureSlug, diagram.filename)}
-                          alt={diagram.caption || diagram.diagram_id}
-                          style={{
-                            width: "96px",
-                            height: "72px",
-                            objectFit: "cover",
-                            borderRadius: "6px",
-                            border: "1px solid var(--border-subtle)",
-                            flexShrink: 0,
-                          }}
-                        />
+                        {diagram.filename.trim() && (
+                          <img
+                            src={lectureAssetUrl(lectureSlug, diagram.filename)}
+                            alt={diagram.caption || diagram.diagram_id}
+                            style={{
+                              width: "96px",
+                              height: "72px",
+                              objectFit: "cover",
+                              borderRadius: "6px",
+                              border: "1px solid var(--border-subtle)",
+                              flexShrink: 0,
+                            }}
+                          />
+                        )}
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div
                             style={{
