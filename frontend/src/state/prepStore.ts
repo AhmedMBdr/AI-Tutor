@@ -1,11 +1,13 @@
 import { create } from "zustand";
 import {
+  alignLectureWithExam,
   fetchLectureDetail,
   fetchLectures,
   fetchPrepJob,
   updateObjective,
   uploadLecture,
 } from "../api/prep";
+import type { ExamAlignMode, ExamModeChoice } from "../types/exam";
 import type {
   ActiveLesson,
   LectureDetail,
@@ -37,6 +39,89 @@ function clearPollResources(): void {
   }
 }
 
+type SetPrepState = (
+  partial: Partial<PrepState> | ((state: PrepState) => Partial<PrepState>),
+) => void;
+type GetPrepState = () => PrepState;
+
+async function finishReadyJob(
+  job: PrepJobStatus,
+  gen: number,
+  get: GetPrepState,
+): Promise<void> {
+  await get().loadLectures();
+  if (gen !== pollGeneration) {
+    return;
+  }
+  if (job.lecture_slug) {
+    await get().selectLecture(job.lecture_slug);
+  }
+}
+
+async function trackJob(
+  initialJob: PrepJobStatus,
+  gen: number,
+  set: SetPrepState,
+  get: GetPrepState,
+  onTerminal?: () => void,
+): Promise<void> {
+  if (initialJob.stage === "ready") {
+    onTerminal?.();
+    await finishReadyJob(initialJob, gen, get);
+    return;
+  }
+  if (initialJob.stage === "failed") {
+    onTerminal?.();
+    set({ error: initialJob.error ?? "Lecture preparation failed" });
+    return;
+  }
+
+  const pollOnce = async (jobId: string) => {
+    if (gen !== pollGeneration) {
+      return;
+    }
+    const controller = new AbortController();
+    pollAbort = controller;
+    try {
+      const job = await fetchPrepJob(jobId, controller.signal);
+      if (controller.signal.aborted || gen !== pollGeneration) {
+        return;
+      }
+      set({ activeJob: job });
+
+      if (job.stage === "ready") {
+        clearPollResources();
+        const doneGen = pollGeneration;
+        onTerminal?.();
+        await finishReadyJob(job, doneGen, get);
+        return;
+      }
+      if (job.stage === "failed") {
+        clearPollResources();
+        onTerminal?.();
+        set({ error: job.error ?? "Lecture preparation failed" });
+        return;
+      }
+
+      pollTimer = setTimeout(() => {
+        void pollOnce(jobId);
+      }, POLL_INTERVAL_MS);
+    } catch (err) {
+      if (controller.signal.aborted || gen !== pollGeneration) {
+        return;
+      }
+      clearPollResources();
+      onTerminal?.();
+      const message = err instanceof Error ? err.message : "Prep polling failed";
+      set({ error: message });
+    }
+  };
+
+  pollTimer = setTimeout(() => {
+    void pollOnce(initialJob.job_id);
+  }, POLL_INTERVAL_MS);
+}
+
 interface PrepState {
   activeView: AppView;
   lectures: LectureSummary[];
@@ -45,6 +130,7 @@ interface PrepState {
   activeLesson: ActiveLesson | null;
   loadingLectures: boolean;
   uploading: boolean;
+  aligningExam: boolean;
   error: string | null;
 
   setActiveView: (view: AppView) => void;
@@ -52,7 +138,16 @@ interface PrepState {
   selectLecture: (slug: string) => Promise<void>;
   startUpload: (
     file: File,
-    opts: { ocrMode: OcrModeChoice; visionMode: VisionModeChoice },
+    opts: {
+      ocrMode: OcrModeChoice;
+      visionMode: VisionModeChoice;
+      examSlug?: string | null;
+      examMode?: ExamModeChoice;
+    },
+  ) => Promise<void>;
+  alignSelectedLectureWithExam: (
+    examSlug: string | null,
+    mode: ExamAlignMode,
   ) => Promise<void>;
   stopPolling: () => void;
   saveObjectiveEdit: (
@@ -72,6 +167,7 @@ export const usePrepStore = create<PrepState>((set, get) => ({
   activeLesson: null,
   loadingLectures: false,
   uploading: false,
+  aligningExam: false,
   error: null,
 
   setActiveView: (view) => set({ activeView: view }),
@@ -113,69 +209,7 @@ export const usePrepStore = create<PrepState>((set, get) => ({
         return;
       }
       set({ activeJob: initialJob, uploading: false });
-
-      if (initialJob.stage === "ready") {
-        await get().loadLectures();
-        if (gen !== pollGeneration) {
-          return;
-        }
-        if (initialJob.lecture_slug) {
-          await get().selectLecture(initialJob.lecture_slug);
-        }
-        return;
-      }
-      if (initialJob.stage === "failed") {
-        set({ error: initialJob.error ?? "Lecture preparation failed" });
-        return;
-      }
-
-      const pollOnce = async (jobId: string) => {
-        if (gen !== pollGeneration) {
-          return;
-        }
-        const controller = new AbortController();
-        pollAbort = controller;
-        try {
-          const job = await fetchPrepJob(jobId, controller.signal);
-          if (controller.signal.aborted || gen !== pollGeneration) {
-            return;
-          }
-          set({ activeJob: job });
-
-          if (job.stage === "ready") {
-            clearPollResources();
-            const readyGen = pollGeneration;
-            await get().loadLectures();
-            if (readyGen !== pollGeneration) {
-              return;
-            }
-            if (job.lecture_slug) {
-              await get().selectLecture(job.lecture_slug);
-            }
-            return;
-          }
-          if (job.stage === "failed") {
-            clearPollResources();
-            set({ error: job.error ?? "Lecture preparation failed" });
-            return;
-          }
-
-          pollTimer = setTimeout(() => {
-            void pollOnce(jobId);
-          }, POLL_INTERVAL_MS);
-        } catch (err) {
-          if (controller.signal.aborted || gen !== pollGeneration) {
-            return;
-          }
-          clearPollResources();
-          const message = err instanceof Error ? err.message : "Polling failed";
-          set({ error: message });
-        }
-      };
-
-      pollTimer = setTimeout(() => {
-        void pollOnce(initialJob.job_id);
-      }, POLL_INTERVAL_MS);
+      await trackJob(initialJob, gen, set, get);
     } catch (err) {
       if (gen !== pollGeneration) {
         set({ uploading: false });
@@ -183,6 +217,36 @@ export const usePrepStore = create<PrepState>((set, get) => ({
       }
       const message = err instanceof Error ? err.message : "Lecture upload failed";
       set({ uploading: false, error: message });
+    }
+  },
+
+  alignSelectedLectureWithExam: async (examSlug, mode) => {
+    const slug = get().selectedLecture?.index.slug;
+    if (!slug) {
+      return;
+    }
+    clearPollResources();
+    const gen = pollGeneration;
+    set({ aligningExam: true, error: null });
+
+    try {
+      const initialJob = await alignLectureWithExam(slug, {
+        exam_slug: examSlug,
+        mode,
+      });
+      if (gen !== pollGeneration) {
+        set({ aligningExam: false });
+        return;
+      }
+      set({ activeJob: initialJob });
+      await trackJob(initialJob, gen, set, get, () => set({ aligningExam: false }));
+    } catch (err) {
+      if (gen !== pollGeneration) {
+        set({ aligningExam: false });
+        return;
+      }
+      const message = err instanceof Error ? err.message : "Exam alignment failed";
+      set({ aligningExam: false, error: message });
     }
   },
 

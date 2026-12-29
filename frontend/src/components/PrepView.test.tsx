@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useExamStore } from "../state/examStore";
 import { useSystemStore } from "../state/systemStore";
 import { usePrepStore } from "../state/prepStore";
 import type { AppSettings, HealthResponse } from "../types/system";
@@ -149,6 +150,7 @@ describe("PrepView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     usePrepStore.getState().stopPolling();
+    useExamStore.getState().stopExamPolling();
     usePrepStore.setState({
       activeView: "prep",
       lectures: [],
@@ -157,6 +159,13 @@ describe("PrepView", () => {
       activeLesson: null,
       loadingLectures: false,
       uploading: false,
+      aligningExam: false,
+      error: null,
+    });
+    useExamStore.setState({
+      exams: [],
+      activeExamJob: null,
+      uploadingExam: false,
       error: null,
     });
     useSystemStore.setState({
@@ -168,6 +177,7 @@ describe("PrepView", () => {
 
   afterEach(() => {
     usePrepStore.getState().stopPolling();
+    useExamStore.getState().stopExamPolling();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -676,5 +686,241 @@ describe("PrepView", () => {
     expect(sentPayload!.worked_example).toBe(
       "Search 8 in [2, 5, 8]: mid=1 (5<8) -> low=2 -> found.",
     );
+  });
+
+  it("test_prep_view_attaches_exam_on_upload_and_realigns_or_detaches_existing_lecture", async () => {
+    vi.useFakeTimers();
+
+    const examEntry = {
+      slug: "os-midterm-2025",
+      title: "OS Midterm 2025",
+      source_filename: "os-midterm-2025.pdf",
+      source_hash: "examhash",
+      question_count: 10,
+      has_answer_key: true,
+      dominant_format: "mcq",
+      created_at: "2026-12-29T10:00:00Z",
+      updated_at: "2026-12-29T10:00:00Z",
+      warnings: [],
+    };
+
+    let uploadedFormData: FormData | null = null;
+    const alignPayloads: Array<{ exam_slug: string | null; mode: string }> = [];
+    let currentDetail: LectureDetail = {
+      ...sampleLectureDetail,
+      index: {
+        ...sampleLectureDetail.index,
+        exam_slug: null,
+        exam_title: "",
+        exam_alignment_mode: "none",
+        matched_exam_question_count: 0,
+      },
+    };
+    let alignStep = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/exams" && method === "GET") {
+        return Promise.resolve(jsonResponse([examEntry]));
+      }
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([sampleLectureSummary]));
+      }
+      if (url === "/api/prep/upload" && method === "POST") {
+        uploadedFormData = init?.body as FormData;
+        return Promise.resolve(
+          jsonResponse(
+            {
+              job_id: "job-exam-upload",
+              stage: "ready",
+              progress: 1.0,
+              source_filename: "lecture05.pdf",
+              lecture_slug: "virtual-memory-basics",
+              warnings: [],
+              error: null,
+              ocr_engine_used: "docling-cpu",
+              peak_rss_mb: 500,
+            } satisfies PrepJobStatus,
+            202,
+          ),
+        );
+      }
+      if (url === "/api/lectures/virtual-memory-basics/align-exam" && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as {
+          exam_slug: string | null;
+          mode: string;
+        };
+        alignPayloads.push(body);
+        alignStep += 1;
+        if (body.mode === "ignore") {
+          currentDetail = {
+            ...currentDetail,
+            index: {
+              ...currentDetail.index,
+              exam_slug: null,
+              exam_title: "",
+              exam_alignment_mode: "none",
+              matched_exam_question_count: 0,
+            },
+          };
+        } else if (body.mode === "style_only") {
+          currentDetail = {
+            ...currentDetail,
+            index: {
+              ...currentDetail.index,
+              exam_slug: body.exam_slug,
+              exam_title: "OS Midterm 2025",
+              exam_alignment_mode: "style_only",
+              matched_exam_question_count: 0,
+            },
+          };
+        } else {
+          currentDetail = {
+            ...currentDetail,
+            index: {
+              ...currentDetail.index,
+              exam_slug: body.exam_slug,
+              exam_title: "OS Midterm 2025",
+              exam_alignment_mode: "matched_questions",
+              matched_exam_question_count: 4,
+            },
+          };
+        }
+        return Promise.resolve(
+          jsonResponse(
+            {
+              job_id: `align-job-${alignStep}`,
+              stage: "aligning_exam",
+              progress: 0.4,
+              source_filename: "lecture05.pdf",
+              lecture_slug: "virtual-memory-basics",
+              warnings: [],
+              error: null,
+              ocr_engine_used: "",
+              peak_rss_mb: null,
+            } satisfies PrepJobStatus,
+            202,
+          ),
+        );
+      }
+      if (url.startsWith("/api/prep/jobs/align-job-") && method === "GET") {
+        return Promise.resolve(
+          jsonResponse({
+            job_id: url.split("/").pop()!,
+            stage: "ready",
+            progress: 1.0,
+            source_filename: "lecture05.pdf",
+            lecture_slug: "virtual-memory-basics",
+            warnings: [],
+            error: null,
+            ocr_engine_used: "",
+            peak_rss_mb: null,
+          } satisfies PrepJobStatus),
+        );
+      }
+      if (url === "/api/lectures/virtual-memory-basics" && method === "GET") {
+        return Promise.resolve(jsonResponse(currentDetail));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    const { container } = render(<PrepView />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Attach exam on lecture upload
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["%PDF"], "lecture05.pdf", { type: "application/pdf" })] },
+    });
+    const uploadExamSelect = screen.getByLabelText(/attach exam/i);
+    fireEvent.change(uploadExamSelect, { target: { value: "os-midterm-2025" } });
+    fireEvent.click(screen.getByRole("button", { name: /prepare lecture/i }));
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(uploadedFormData).toBeTruthy();
+    expect(uploadedFormData!.get("exam_slug")).toBe("os-midterm-2025");
+    expect(screen.getByText(/no exam linked/i)).toBeInTheDocument();
+
+    // Align existing lecture in auto mode -> Matched 4 exam questions
+    const alignExamSelect = screen.getByLabelText(/exam to align/i);
+    fireEvent.change(alignExamSelect, { target: { value: "os-midterm-2025" } });
+    fireEvent.click(screen.getByRole("button", { name: /^align exam$/i }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    expect(alignPayloads[0]).toEqual({ exam_slug: "os-midterm-2025", mode: "auto" });
+    expect(screen.getByText(/matched 4 exam questions/i)).toBeInTheDocument();
+
+    // Re-align in style_only mode -> Style-only (0 matched)
+    const alignModeSelect = screen.getByLabelText(/alignment mode/i);
+    fireEvent.change(alignModeSelect, { target: { value: "style_only" } });
+    fireEvent.click(screen.getByRole("button", { name: /^align exam$/i }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    expect(alignPayloads[1]).toEqual({ exam_slug: "os-midterm-2025", mode: "style_only" });
+    expect(screen.getByText(/style-only \(0 matched\)/i)).toBeInTheDocument();
+
+    // Detach / Ignore
+    fireEvent.click(screen.getByRole("button", { name: /ignore \/ detach/i }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    expect(alignPayloads[2]).toEqual({ exam_slug: null, mode: "ignore" });
+    expect(screen.getByText(/no exam linked/i)).toBeInTheDocument();
+  });
+
+  it("test_objective_read_view_renders_exam_focus_when_present", async () => {
+    const detailWithExamFocus: LectureDetail = {
+      ...sampleLectureDetail,
+      objectives: [
+        {
+          ...sampleLectureDetail.objectives[0]!,
+          exam_focus: [
+            "Compute VPN and page offset bits from 32-bit virtual addresses.",
+            "Distinguish TLB hit latency vs multi-level page walk latency.",
+          ],
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([sampleLectureSummary]));
+      }
+      if (url === "/api/exams" && method === "GET") {
+        return Promise.resolve(jsonResponse([]));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    usePrepStore.setState({
+      lectures: [sampleLectureSummary],
+      selectedLecture: detailWithExamFocus,
+    });
+
+    render(<PrepView />);
+    await waitFor(() => {
+      expect(usePrepStore.getState().loadingLectures).toBe(false);
+    });
+
+    expect(screen.getByText(/exam focus/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/compute vpn and page offset bits from 32-bit virtual addresses/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/distinguish tlb hit latency vs multi-level page walk latency/i),
+    ).toBeInTheDocument();
   });
 });

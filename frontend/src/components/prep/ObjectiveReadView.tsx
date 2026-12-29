@@ -181,6 +181,12 @@ export function ObjectiveReadView({ lectureSlug, objective, diagrams }: Objectiv
         prefix={`${objective.number}-misc`}
       />
 
+      <BulletSection
+        label="Exam Focus"
+        items={objective.exam_focus}
+        prefix={`${objective.number}-exam-focus`}
+      />
+
       <div
         style={{
           padding: "10px 12px",
