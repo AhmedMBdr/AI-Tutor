@@ -5,11 +5,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.boards import router as boards_router
+from app.api.exams import router as exams_router
 from app.api.prep import router as prep_router
 from app.api.system import router as system_router
 from app.api.ws_session import router as ws_session_router
 from app.config import SettingsStore
 from app.llama_manager import LlamaProcessManager
+from app.prep.exam_jobs import ExamJobManager
 from app.prep.lesson_builder import PrepJobManager
 from app.providers.registry import ProviderRegistry
 from app.session.orchestrator import SessionRegistry
@@ -23,6 +25,7 @@ async def lifespan(app: FastAPI):
     app.state.llama_manager = LlamaProcessManager()
     app.state.provider_registry = ProviderRegistry(settings)
     app.state.prep_job_manager = PrepJobManager(store, app.state.provider_registry)
+    app.state.exam_job_manager = ExamJobManager(store, app.state.provider_registry)
     app.state.session_registry = SessionRegistry(store)
     app.state.health_http_client = httpx.AsyncClient(timeout=3.0)
     try:
@@ -35,12 +38,15 @@ async def lifespan(app: FastAPI):
                 await app.state.prep_job_manager.aclose()
             finally:
                 try:
-                    await app.state.llama_manager.stop()
+                    await app.state.exam_job_manager.aclose()
                 finally:
                     try:
-                        await app.state.provider_registry.aclose()
+                        await app.state.llama_manager.stop()
                     finally:
-                        await app.state.health_http_client.aclose()
+                        try:
+                            await app.state.provider_registry.aclose()
+                        finally:
+                            await app.state.health_http_client.aclose()
 
 
 app = FastAPI(title="Local AI CS Tutor", lifespan=lifespan)
@@ -52,5 +58,6 @@ app.add_middleware(
 )
 app.include_router(system_router)
 app.include_router(prep_router)
+app.include_router(exams_router)
 app.include_router(boards_router)
 app.include_router(ws_session_router)
