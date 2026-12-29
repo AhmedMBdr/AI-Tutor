@@ -16,18 +16,48 @@ class DiagramDescription(BaseModel):
     skip_reason: str = ""
 
 
+class TeachingStep(BaseModel):
+    goal: str = ""
+    draw: str
+    say: str = ""
+
+
 class ObjectiveChunk(BaseModel):
     number: int
     slug: str
     title: str
     source_pages: list[int] = Field(default_factory=list)
+    why_it_matters: str = ""
+    intuition: str = ""
+    prerequisites: list[str] = Field(default_factory=list)
     concepts_md: str
+    worked_example: str = ""
     code_and_equations: list[str] = Field(default_factory=list)
     diagram_refs: list[str] = Field(default_factory=list)
     visual_sequence: list[str] = Field(default_factory=list)
+    teaching_steps: list[TeachingStep] = Field(default_factory=list)
+    misconceptions: list[str] = Field(default_factory=list)
     quiz_prompt: str
     quiz_rubric: list[str] = Field(default_factory=list)
     token_count: int = 0
+
+
+def sync_visual_sequence(obj: ObjectiveChunk) -> ObjectiveChunk:
+    if not obj.teaching_steps:
+        return obj
+    step_draws = [step.draw for step in obj.teaching_steps]
+    if not obj.visual_sequence:
+        return obj.model_copy(update={"visual_sequence": step_draws})
+    if obj.visual_sequence == step_draws:
+        return obj
+    rebuilt: list[TeachingStep] = []
+    for idx, new_draw in enumerate(obj.visual_sequence):
+        if idx < len(obj.teaching_steps) and obj.teaching_steps[idx].draw == new_draw:
+            old_step = obj.teaching_steps[idx]
+            rebuilt.append(TeachingStep(goal=old_step.goal, draw=new_draw, say=old_step.say))
+        else:
+            rebuilt.append(TeachingStep(goal="", draw=new_draw, say=""))
+    return obj.model_copy(update={"teaching_steps": rebuilt})
 
 
 class ObjectiveSummary(BaseModel):

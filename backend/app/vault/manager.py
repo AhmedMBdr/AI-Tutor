@@ -14,6 +14,7 @@ from app.vault.models import (
     LectureSummary,
     ObjectiveChunk,
     ObjectiveSummary,
+    TeachingStep,
 )
 
 _SUBDIRS = ("profile", "lectures", "sessions", "boards", "telemetry")
@@ -23,8 +24,9 @@ _INDEX_FILE = "index.md"
 _DIAGRAMS_FILE = "diagrams.md"
 _NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---(?:\n(.*))?\Z", re.DOTALL)
+# Stop at any known post-concepts objective section while allowing ## subheadings inside concepts_md.
 _CONCEPTS_SECTION_RE = re.compile(
-    r"(?:^|\n)## Core Concepts\n(.*?)(?=\n## (?:Code & Equations|Diagrams|Visual Teaching Sequence|Whiteboard Quiz|Grading Rubric)\n|\Z)",
+    r"(?:^|\n)## Core Concepts\n(.*?)(?=\n## (?:Worked Example|Code & Equations|Diagrams|Teaching Steps|Visual Teaching Sequence|Common Misconceptions|Whiteboard Quiz|Grading Rubric)(?:\n|\Z)|\Z)",
     re.DOTALL,
 )
 
@@ -123,28 +125,55 @@ def _format_index_md(index: LectureIndex) -> str:
     return _dump_frontmatter(index.model_dump(), "\n".join(lines))
 
 
+def _format_teaching_steps(steps: list[TeachingStep]) -> str:
+    lines: list[str] = []
+    for i, step in enumerate(steps, 1):
+        parts: list[str] = []
+        if step.goal.strip():
+            parts.append(f"**Goal:** {step.goal.strip()}")
+        parts.append(f"**Draw:** {step.draw.strip()}")
+        if step.say.strip():
+            parts.append(f"**Say:** {step.say.strip()}")
+        lines.append(f"{i}. {' '.join(parts)}")
+    return "\n".join(lines)
+
+
 def _format_objective_md(objective: ObjectiveChunk) -> str:
     code_section = (
         "\n\n".join(f"```\n{snippet}\n```" for snippet in objective.code_and_equations)
         if objective.code_and_equations
         else "_None_"
     )
-    sequence_section = (
-        "\n".join(f"{i}. {step}" for i, step in enumerate(objective.visual_sequence, 1))
-        if objective.visual_sequence
-        else "_None_"
-    )
-    body = "\n\n".join(
-        [
-            f"# {objective.number:02d}. {objective.title}",
-            f"## Core Concepts\n\n{objective.concepts_md.strip()}",
-            f"## Code & Equations\n\n{code_section}",
-            f"## Diagrams\n\n{_format_bullets(objective.diagram_refs)}",
-            f"## Visual Teaching Sequence\n\n{sequence_section}",
-            f"## Whiteboard Quiz\n\n{objective.quiz_prompt.strip()}",
-            f"## Grading Rubric\n\n{_format_bullets(objective.quiz_rubric)}",
-        ]
-    )
+    sections = [f"# {objective.number:02d}. {objective.title}"]
+    if objective.why_it_matters.strip():
+        sections.append(f"## Why It Matters\n\n{objective.why_it_matters.strip()}")
+    if objective.intuition.strip():
+        sections.append(f"## Intuition\n\n{objective.intuition.strip()}")
+    if objective.prerequisites:
+        sections.append(f"## Prerequisites\n\n{_format_bullets(objective.prerequisites)}")
+    sections.append(f"## Core Concepts\n\n{objective.concepts_md.strip()}")
+    if objective.worked_example.strip():
+        sections.append(f"## Worked Example\n\n{objective.worked_example.strip()}")
+    sections.append(f"## Code & Equations\n\n{code_section}")
+    sections.append(f"## Diagrams\n\n{_format_bullets(objective.diagram_refs)}")
+    if objective.teaching_steps:
+        sections.append(
+            f"## Teaching Steps\n\n{_format_teaching_steps(objective.teaching_steps)}"
+        )
+    else:
+        sequence_section = (
+            "\n".join(f"{i}. {step}" for i, step in enumerate(objective.visual_sequence, 1))
+            if objective.visual_sequence
+            else "_None_"
+        )
+        sections.append(f"## Visual Teaching Sequence\n\n{sequence_section}")
+    if objective.misconceptions:
+        sections.append(
+            f"## Common Misconceptions\n\n{_format_bullets(objective.misconceptions)}"
+        )
+    sections.append(f"## Whiteboard Quiz\n\n{objective.quiz_prompt.strip()}")
+    sections.append(f"## Grading Rubric\n\n{_format_bullets(objective.quiz_rubric)}")
+    body = "\n\n".join(sections)
     return _dump_frontmatter(objective.model_dump(exclude={"concepts_md"}), body)
 
 

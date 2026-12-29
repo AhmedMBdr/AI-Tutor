@@ -50,9 +50,14 @@ class PrepJobStatus(BaseModel):
 class ObjectiveUpdateRequest(BaseModel):
     title: str
     source_pages: list[int] = Field(default_factory=list)
+    why_it_matters: str = ""
+    intuition: str = ""
+    prerequisites: list[str] = Field(default_factory=list)
     concepts_md: str
+    worked_example: str = ""
     code_and_equations: list[str] = Field(default_factory=list)
     diagram_refs: list[str] = Field(default_factory=list)
     visual_sequence: list[str] = Field(default_factory=list)
+    misconceptions: list[str] = Field(default_factory=list)
     quiz_prompt: str
     quiz_rubric: list[str] = Field(default_factory=list)

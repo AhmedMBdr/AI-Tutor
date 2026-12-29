@@ -236,3 +236,164 @@ def test_profile_session_board_and_telemetry_roundtrip(tmp_path: Path):
         mgr.read_session_handoff("missing.md")
     with pytest.raises(VaultNotFoundError):
         mgr.read_board("missing")
+
+
+def test_legacy_objective_md_loads_with_defaults(tmp_path: Path):
+    mgr = VaultManager(tmp_path)
+    mgr.ensure_structure()
+    lec_dir = mgr.lecture_dir("legacy-lec")
+    lec_dir.mkdir(parents=True)
+
+    legacy_md = """---
+number: 1
+slug: binary-search
+title: Binary Search Basics
+source_pages:
+- 1
+code_and_equations:
+- mid = (low + high) // 2
+diagram_refs: []
+visual_sequence:
+- Draw sorted array
+quiz_prompt: Trace binary search on [2, 4, 6].
+quiz_rubric:
+- Checks middle element first
+token_count: 85
+---
+
+# 01. Binary Search Basics
+
+## Core Concepts
+
+Binary search halves the sorted search interval on every comparison.
+
+## Code & Equations
+
+```
+mid = (low + high) // 2
+```
+
+## Diagrams
+
+_None_
+
+## Visual Teaching Sequence
+
+1. Draw sorted array
+
+## Whiteboard Quiz
+
+Trace binary search on [2, 4, 6].
+
+## Grading Rubric
+
+- Checks middle element first
+"""
+    (lec_dir / "obj-01-binary-search.md").write_text(legacy_md, encoding="utf-8", newline="\n")
+
+    obj = mgr.read_objective("legacy-lec", 1)
+    assert obj.teaching_steps == []
+    assert obj.why_it_matters == ""
+    assert obj.intuition == ""
+    assert obj.prerequisites == []
+    assert obj.worked_example == ""
+    assert obj.misconceptions == []
+    assert obj.concepts_md == "Binary search halves the sorted search interval on every comparison."
+
+
+def test_teaching_fields_round_trip_and_render(tmp_path: Path):
+    from app.vault.models import TeachingStep
+
+    mgr = VaultManager(tmp_path)
+    mgr.ensure_structure()
+
+    step1 = TeachingStep(
+        goal="Introduce sorted array",
+        draw="Draw array [2, 5, 8, 12, 16] with low=0, high=4",
+        say="Start with low at index 0 and high at index 4.",
+    )
+    step2 = TeachingStep(
+        goal="Show midpoint check",
+        draw="Highlight mid=2 (value 8) and compare with target 12",
+        say="Since 8 < 12, discard the left half.",
+    )
+    obj = ObjectiveChunk(
+        number=1,
+        slug="binary-search-trace",
+        title="Binary Search Trace",
+        source_pages=[1, 2],
+        why_it_matters="Cuts search time from O(n) to O(log n) on sorted datasets.",
+        intuition="Like opening a phonebook in the middle and discarding half.",
+        prerequisites=["Array indexing", "Sorted order"],
+        concepts_md="Binary search maintains a shrinking interval [low, high].",
+        worked_example="Find 12 in [2, 5, 8, 12, 16]: mid=2 (8<12) -> low=3, mid=3 (12==12).",
+        code_and_equations=["low = 0\nhigh = n - 1\nwhile low <= high:\n    mid = (low + high) // 2"],
+        diagram_refs=[],
+        visual_sequence=[step1.draw, step2.draw],
+        teaching_steps=[step1, step2],
+        misconceptions=["Using low < high misses single-element intervals"],
+        quiz_prompt="Trace target=5 on [2, 5, 8, 12].",
+        quiz_rubric=["Updates high=mid-1 cleanly"],
+        token_count=210,
+    )
+    index = LectureIndex(
+        slug="algo-01",
+        title="Algo 01",
+        source_filename="algo01.pdf",
+        source_hash="hash1",
+        created_at="2026-12-27T00:00:00Z",
+        updated_at="2026-12-27T00:00:00Z",
+    )
+    mgr.write_lecture(index, [obj])
+
+    reloaded = mgr.read_objective("algo-01", 1)
+    assert reloaded == obj
+    assert "## Worked Example" not in reloaded.concepts_md
+
+    raw_md = (mgr.lecture_dir("algo-01") / "obj-01-binary-search-trace.md").read_text(encoding="utf-8")
+    for expected in (
+        "## Why It Matters",
+        "## Intuition",
+        "## Prerequisites",
+        "## Worked Example",
+        "## Teaching Steps",
+        "**Goal:**",
+        "## Common Misconceptions",
+    ):
+        assert expected in raw_md
+
+
+def test_sync_visual_sequence_rebuilds_steps_after_edit():
+    from app.vault.models import TeachingStep, sync_visual_sequence
+
+    step_a = TeachingStep(goal="g1", draw="A", say="s1")
+    step_b = TeachingStep(goal="g2", draw="B", say="s2")
+
+    edited = ObjectiveChunk(
+        number=1,
+        slug="sync-test",
+        title="Sync Test",
+        concepts_md="Concepts.",
+        visual_sequence=["A", "C"],
+        teaching_steps=[step_a, step_b],
+        quiz_prompt="Quiz?",
+    )
+    synced = sync_visual_sequence(edited)
+    assert synced.visual_sequence == ["A", "C"]
+    assert synced.teaching_steps == [
+        TeachingStep(goal="g1", draw="A", say="s1"),
+        TeachingStep(goal="", draw="C", say=""),
+    ]
+
+    empty_visual = ObjectiveChunk(
+        number=2,
+        slug="sync-empty",
+        title="Sync Empty",
+        concepts_md="Concepts.",
+        visual_sequence=[],
+        teaching_steps=[step_a, step_b],
+        quiz_prompt="Quiz?",
+    )
+    synced_empty = sync_visual_sequence(empty_visual)
+    assert synced_empty.visual_sequence == ["A", "B"]
+    assert synced_empty.teaching_steps == [step_a, step_b]

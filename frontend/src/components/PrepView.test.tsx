@@ -604,4 +604,77 @@ describe("PrepView", () => {
     ).toBeInTheDocument();
     expect(container.querySelector("img")).toBeNull();
   });
+
+  it("preserves multi-line code_and_equations blocks and saves teaching fields on objective edit", async () => {
+    const multiLineCode =
+      "low = 0\nhigh = n - 1\nwhile low <= high:\n    mid = (low + high) // 2";
+    const detailWithCode: LectureDetail = {
+      ...sampleLectureDetail,
+      objectives: [
+        {
+          ...sampleLectureDetail.objectives[0]!,
+          why_it_matters: "Original why",
+          intuition: "Original intuition",
+          prerequisites: ["Sorted arrays"],
+          worked_example: "Original worked example",
+          code_and_equations: [multiLineCode],
+          misconceptions: ["Off-by-one on high"],
+          teaching_steps: [
+            {
+              goal: "Show interval",
+              draw: "Draw array [2, 5, 8]",
+              say: "Start with low=0 and high=2.",
+            },
+          ],
+        },
+      ],
+    };
+
+    let sentPayload: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([sampleLectureSummary]));
+      }
+      if (url === "/api/lectures/virtual-memory-basics/objectives/1" && method === "PUT") {
+        sentPayload = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return Promise.resolve(
+          jsonResponse({
+            ...detailWithCode.objectives[0]!,
+            ...sentPayload,
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    usePrepStore.setState({
+      lectures: [sampleLectureSummary],
+      selectedLecture: detailWithCode,
+    });
+
+    render(<PrepView />);
+
+    fireEvent.click(screen.getByRole("button", { name: /^edit$/i }));
+
+    const whyInput = screen.getByLabelText(/why it matters/i);
+    const workedInput = screen.getByLabelText(/worked example/i);
+    fireEvent.change(whyInput, { target: { value: "Cuts lookup time to O(log n)." } });
+    fireEvent.change(workedInput, {
+      target: { value: "Search 8 in [2, 5, 8]: mid=1 (5<8) -> low=2 -> found." },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
+
+    await waitFor(() => {
+      expect(sentPayload).not.toBeNull();
+    });
+
+    expect(sentPayload!.code_and_equations).toEqual([multiLineCode]);
+    expect(sentPayload!.why_it_matters).toBe("Cuts lookup time to O(log n).");
+    expect(sentPayload!.worked_example).toBe(
+      "Search 8 in [2, 5, 8]: mid=1 (5<8) -> low=2 -> found.",
+    );
+  });
 });

@@ -48,15 +48,27 @@ export interface ObjectiveSummary {
   source_pages: number[];
 }
 
+export interface TeachingStep {
+  goal: string;
+  draw: string;
+  say: string;
+}
+
 export interface ObjectiveChunk {
   number: number;
   slug: string;
   title: string;
   source_pages: number[];
+  why_it_matters?: string;
+  intuition?: string;
+  prerequisites?: string[];
   concepts_md: string;
+  worked_example?: string;
   code_and_equations: string[];
   diagram_refs: string[];
   visual_sequence: string[];
+  teaching_steps?: TeachingStep[];
+  misconceptions?: string[];
   quiz_prompt: string;
   quiz_rubric: string[];
   token_count: number;
@@ -95,10 +107,15 @@ export interface LectureDetail {
 export interface ObjectiveUpdateRequest {
   title: string;
   source_pages: number[];
+  why_it_matters?: string;
+  intuition?: string;
+  prerequisites?: string[];
   concepts_md: string;
+  worked_example?: string;
   code_and_equations: string[];
   diagram_refs: string[];
   visual_sequence: string[];
+  misconceptions?: string[];
   quiz_prompt: string;
   quiz_rubric: string[];
 }

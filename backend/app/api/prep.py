@@ -28,7 +28,12 @@ from app.vault.manager import (
     VaultNotFoundError,
     VaultPathEscapeError,
 )
-from app.vault.models import LectureDetail, LectureSummary, ObjectiveChunk
+from app.vault.models import (
+    LectureDetail,
+    LectureSummary,
+    ObjectiveChunk,
+    sync_visual_sequence,
+)
 
 router = APIRouter(prefix="/api", tags=["prep"])
 
@@ -178,17 +183,25 @@ def update_lecture_objective(
     if not cleaned_title:
         raise HTTPException(status_code=422, detail="Objective title cannot be empty.")
 
-    updated = ObjectiveChunk(
-        number=existing.number,
-        slug=existing.slug,
-        title=cleaned_title,
-        source_pages=payload.source_pages,
-        concepts_md=payload.concepts_md,
-        code_and_equations=payload.code_and_equations,
-        diagram_refs=payload.diagram_refs,
-        visual_sequence=payload.visual_sequence,
-        quiz_prompt=payload.quiz_prompt,
-        quiz_rubric=payload.quiz_rubric,
+    updated = sync_visual_sequence(
+        ObjectiveChunk(
+            number=existing.number,
+            slug=existing.slug,
+            title=cleaned_title,
+            source_pages=payload.source_pages,
+            why_it_matters=payload.why_it_matters,
+            intuition=payload.intuition,
+            prerequisites=payload.prerequisites,
+            concepts_md=payload.concepts_md,
+            worked_example=payload.worked_example,
+            code_and_equations=payload.code_and_equations,
+            diagram_refs=payload.diagram_refs,
+            visual_sequence=payload.visual_sequence,
+            teaching_steps=existing.teaching_steps,
+            misconceptions=payload.misconceptions,
+            quiz_prompt=payload.quiz_prompt,
+            quiz_rubric=payload.quiz_rubric,
+        )
     )
     token_count = estimate_tokens(render_objective_text_for_budget(updated))
     if token_count > MAX_OBJECTIVE_TOKENS:

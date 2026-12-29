@@ -259,6 +259,106 @@ def test_strip_think_blocks_and_token_cap_trimming():
     assert capped_quiz.title != ""
 
 
+def test_enforce_cap_trims_new_fields_before_concepts():
+    from app.prep.token_budget import trim_to_tokens
+
+    assert estimate_tokens(trim_to_tokens("word " * 200, 30)) <= 30
+
+    concepts = "Binary search halves the interval [low, high] on each iteration."
+    oversized = ObjectiveChunk(
+        number=1,
+        slug="verbose-new-fields",
+        title="Binary Search",
+        source_pages=[1],
+        why_it_matters="Fast search in sorted arrays.",
+        intuition="Halving a phonebook repeatedly.",
+        prerequisites=["Sorted array basics"],
+        concepts_md=concepts,
+        worked_example="Step by step trace with concrete numbers. " * 180,
+        code_and_equations=["mid = (low + high) // 2"],
+        diagram_refs=[],
+        visual_sequence=["Draw [2, 5, 8, 12]"],
+        misconceptions=[
+            "Common mistake about off-by-one bounds in binary search. " * 120,
+            "Another verbose misconception about midpoint overflow. " * 120,
+        ],
+        quiz_prompt="Trace target=8 on [2, 5, 8, 12].",
+        quiz_rubric=["Computes mid correctly"],
+    )
+    capped = enforce_objective_token_cap(oversized, max_tokens=MAX_OBJECTIVE_TOKENS)
+    assert capped.token_count <= MAX_OBJECTIVE_TOKENS
+    assert capped.concepts_md == concepts
+
+
+def test_objective_put_keeps_steps_in_sync(tmp_path: Path):
+    from app.vault.models import LectureIndex, TeachingStep
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    vm = VaultManager(vault)
+    vm.ensure_structure()
+
+    obj = ObjectiveChunk(
+        number=1,
+        slug="paging-sync",
+        title="Paging Sync",
+        source_pages=[1],
+        concepts_md="Virtual pages map to physical frames.",
+        visual_sequence=["Draw VA box", "Draw Page Table"],
+        teaching_steps=[
+            TeachingStep(goal="Show VA", draw="Draw VA box", say="Split VA."),
+            TeachingStep(goal="Show PT", draw="Draw Page Table", say="Lookup frame."),
+        ],
+        quiz_prompt="Translate VA.",
+        quiz_rubric=["Shows VPN"],
+        token_count=90,
+    )
+    index = LectureIndex(
+        slug="sync-lec",
+        title="Sync Lecture",
+        source_filename="sync.pdf",
+        source_hash="h1",
+        created_at="2026-12-27T00:00:00Z",
+        updated_at="2026-12-27T00:00:00Z",
+    )
+    vm.write_lecture(index, [obj])
+
+    store = SettingsStore(tmp_path / "config.local.json")
+    store.save(AppSettings(obsidian_vault_path=str(vault)))
+    app.dependency_overrides[get_settings_store] = lambda: store
+    try:
+        with TestClient(app) as client:
+            edited_visual = ["Draw VA box", "Draw TLB cache hit"]
+            payload = {
+                "title": "Paging Sync Updated",
+                "source_pages": [1],
+                "why_it_matters": "Isolates process memory cleanly.",
+                "intuition": "Like a hotel room lookup desk.",
+                "prerequisites": ["Binary addresses"],
+                "concepts_md": "Virtual pages map to physical frames.",
+                "worked_example": "VA 0x14 -> VPN 1, offset 4 -> frame 3 -> PA 0x34.",
+                "code_and_equations": ["PA = frame * 16 + offset"],
+                "diagram_refs": [],
+                "visual_sequence": edited_visual,
+                "misconceptions": ["Assuming frames are contiguous"],
+                "quiz_prompt": "Translate VA.",
+                "quiz_rubric": ["Shows VPN"],
+            }
+            resp = client.put("/api/lectures/sync-lec/objectives/1", json=payload)
+            assert resp.status_code == 200, resp.text
+            stored = vm.read_objective("sync-lec", 1)
+            assert [s.draw for s in stored.teaching_steps] == edited_visual
+            assert stored.teaching_steps[0].goal == "Show VA"
+            assert stored.teaching_steps[0].say == "Split VA."
+            assert stored.teaching_steps[1].goal == ""
+            assert stored.teaching_steps[1].say == ""
+            assert stored.why_it_matters == "Isolates process memory cleanly."
+            assert stored.worked_example == "VA 0x14 -> VPN 1, offset 4 -> frame 3 -> PA 0x34."
+            assert stored.misconceptions == ["Assuming frames are contiguous"]
+    finally:
+        app.dependency_overrides.clear()
+
+
 async def test_build_objectives_retries_bad_json_and_fails_on_second_invalid():
     valid_payload = json.dumps(
         {
