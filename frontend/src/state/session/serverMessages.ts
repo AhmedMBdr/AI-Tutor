@@ -1,0 +1,288 @@
+import type { MicMode, ServerWsMessage } from "../../types/session";
+import type { BeatQueue } from "./beatQueue";
+import type { StoreCtx } from "./runtime";
+import type { TrackItems } from "./trackItems";
+
+export type ServerMessageHandlerMap = {
+  [K in ServerWsMessage["type"]]?: (
+    msg: Extract<ServerWsMessage, { type: K }>,
+  ) => void;
+};
+
+export type ServerMessageDeps = Pick<TrackItems, "pushTrackItem"> &
+  Pick<BeatQueue, "cancelLocalTurn" | "maybeFinishTurn" | "drainWorkQueue"> & {
+    writePersistedMicMode: (mode: MicMode) => void;
+  };
+
+export function createServerMessageHandler(
+  ctx: Pick<StoreCtx, "set" | "get" | "rt" | "engine" | "audioPlayer">,
+  deps: ServerMessageDeps,
+) {
+  const { set, get, rt, engine, audioPlayer } = ctx;
+  const {
+    pushTrackItem,
+    cancelLocalTurn,
+    maybeFinishTurn,
+    drainWorkQueue,
+    writePersistedMicMode,
+  } = deps;
+
+  const handlers: ServerMessageHandlerMap = {
+    SESSION_STATE: (msg) => {
+      const prevObj = get().snapshot?.current_objective_number;
+      set({ snapshot: msg.snapshot });
+      if (
+        msg.snapshot.current_objective_number !== prevObj &&
+        msg.snapshot.current_objective_title
+      ) {
+        pushTrackItem({
+          kind: "objective",
+          text: `${msg.snapshot.current_objective_number}. ${msg.snapshot.current_objective_title}`,
+          objectiveNumber: msg.snapshot.current_objective_number,
+        });
+      }
+      if (msg.snapshot.mode === "ended") {
+        set({ status: "idle" });
+      }
+    },
+
+    VOICE_TRANSCRIPT: (msg) => {
+      const text = msg.text.trim();
+      if (text) {
+        pushTrackItem({
+          kind: "user",
+          text,
+          language: msg.language,
+          inBranch: engine.getBranchTitles().length > 0,
+        });
+      }
+    },
+
+    TURN_STARTED: (msg) => {
+      if (rt.cancelledTurnIds.has(msg.turn_id)) {
+        return;
+      }
+      if (get().activeVoiceCapture !== null) {
+        rt.cancelledTurnIds.add(msg.turn_id);
+        return;
+      }
+      rt.turnDonePending = null;
+      set((state) => ({
+        activeTurnId: msg.turn_id,
+        status: state.isPaused ? "paused" : "thinking",
+        snapshot:
+          state.snapshot && typeof msg.prompt_tokens === "number"
+            ? { ...state.snapshot, last_prompt_tokens: msg.prompt_tokens }
+            : state.snapshot,
+      }));
+    },
+
+    BEAT_ACTIONS: (msg) => {
+      if (
+        rt.cancelledTurnIds.has(msg.turn_id) ||
+        get().activeTurnId !== msg.turn_id
+      ) {
+        return;
+      }
+      rt.workQueue.push({
+        kind: "beat",
+        turnId: msg.turn_id,
+        beat: msg.beat,
+      });
+      void drainWorkQueue();
+    },
+
+    TTS_AUDIO_CHUNK: (msg) => {
+      if (
+        rt.cancelledTurnIds.has(msg.turn_id) ||
+        get().activeTurnId !== msg.turn_id
+      ) {
+        return;
+      }
+      audioPlayer.enqueueChunk({
+        beatId: msg.beat_id,
+        audioB64: msg.audio_b64,
+        mediaType: msg.media_type,
+        chunkIndex: msg.chunk_index,
+      });
+    },
+
+    BEAT_DONE: (msg) => {
+      if (
+        rt.cancelledTurnIds.has(msg.turn_id) ||
+        get().activeTurnId !== msg.turn_id
+      ) {
+        return;
+      }
+      audioPlayer.markBeatAudioComplete(msg.beat_id);
+    },
+
+    TURN_DONE: (msg) => {
+      if (
+        rt.cancelledTurnIds.has(msg.turn_id) ||
+        get().activeTurnId !== msg.turn_id
+      ) {
+        return;
+      }
+      rt.turnDonePending = {
+        turnId: msg.turn_id,
+        objectiveComplete: msg.objective_complete,
+      };
+      maybeFinishTurn();
+    },
+
+    TURN_CANCELLED: (msg) => {
+      rt.cancelledTurnIds.add(msg.turn_id);
+      if (get().activeTurnId === msg.turn_id) {
+        cancelLocalTurn(false);
+        set({ status: get().isPaused ? "paused" : "idle" });
+      }
+    },
+
+    BRANCH_OPENED: (msg) => {
+      if (msg.turn_id && rt.cancelledTurnIds.has(msg.turn_id)) {
+        return;
+      }
+      if (
+        msg.turn_id &&
+        get().activeTurnId !== null &&
+        get().activeTurnId !== msg.turn_id
+      ) {
+        return;
+      }
+      rt.workQueue.push({
+        kind: "branch_open",
+        turnId: msg.turn_id ?? null,
+        branch: msg.branch,
+      });
+      void drainWorkQueue();
+    },
+
+    BRANCH_CLOSED: (msg) => {
+      if (msg.turn_id && rt.cancelledTurnIds.has(msg.turn_id)) {
+        return;
+      }
+      if (
+        msg.turn_id &&
+        get().activeTurnId !== null &&
+        get().activeTurnId !== msg.turn_id
+      ) {
+        return;
+      }
+      rt.workQueue.push({
+        kind: "branch_close",
+        turnId: msg.turn_id ?? null,
+        branch: msg.branch,
+      });
+      void drainWorkQueue();
+    },
+
+    HANDOFF_WRITTEN: (msg) => {
+      set({ lastHandoff: msg.handoff });
+      pushTrackItem({
+        kind: "handoff",
+        text: `Handoff saved: ${msg.handoff.handoff_filename}`,
+      });
+
+      if (rt.pendingLanguageSwitch) {
+        const pending = rt.pendingLanguageSwitch;
+        rt.pendingLanguageSwitch = null;
+        const targetLang = msg.switch_to_language ?? pending.targetLang;
+        void get()
+          .resumeFromHandoff(msg.handoff.handoff_filename, targetLang)
+          .then(pending.resolve, pending.reject);
+        return;
+      }
+
+      if (rt.pendingEndSessionResolve) {
+        const resolve = rt.pendingEndSessionResolve;
+        rt.pendingEndSessionResolve = null;
+        resolve();
+      }
+    },
+
+    ERROR: (msg) => {
+      if (msg.turn_id && rt.cancelledTurnIds.has(msg.turn_id)) {
+        return;
+      }
+      if (msg.code === "tts_unavailable") {
+        set({
+          lastError: msg.message,
+          status: msg.recoverable === false ? "error" : get().status,
+        });
+        return;
+      }
+      if (msg.code === "stt_not_installed") {
+        if (get().activeTurnId !== null) {
+          cancelLocalTurn(true);
+        }
+        writePersistedMicMode("off");
+        const hintMessage = /install|download/i.test(msg.message)
+          ? msg.message
+          : `${msg.message} (Install the local faster-whisper model or use text input.)`;
+        set({
+          micMode: "off",
+          activeVoiceCapture: null,
+          latchedPointedElement: null,
+          activeTurnId: null,
+          lastError: hintMessage,
+          status:
+            msg.recoverable === false
+              ? "error"
+              : get().isPaused
+                ? "paused"
+                : "idle",
+        });
+        return;
+      }
+      if (
+        msg.code === "empty_transcript" ||
+        msg.code === "invalid_audio" ||
+        msg.code === "stt_unavailable"
+      ) {
+        if (get().activeTurnId !== null) {
+          cancelLocalTurn(true);
+        }
+        set({
+          activeVoiceCapture: null,
+          latchedPointedElement: null,
+          activeTurnId: null,
+          lastError: msg.message,
+          status:
+            msg.recoverable === false
+              ? "error"
+              : get().isPaused
+                ? "paused"
+                : "idle",
+        });
+        return;
+      }
+      const hadActiveTurn = get().activeTurnId !== null;
+      if (hadActiveTurn) {
+        cancelLocalTurn(true);
+      }
+      set({
+        activeVoiceCapture: null,
+        latchedPointedElement: null,
+        lastError: msg.message,
+        activeTurnId: null,
+        status: msg.recoverable === false || hadActiveTurn ? "error" : "idle",
+      });
+    },
+
+    QUIZ_STARTED: () => {},
+    QUIZ_RESULT: () => {},
+  };
+
+  const handleServerMessage = (msg: ServerWsMessage) => {
+    if (!Object.prototype.hasOwnProperty.call(handlers, msg.type)) {
+      return;
+    }
+    const handler = handlers[msg.type] as
+      | ((message: ServerWsMessage) => void)
+      | undefined;
+    handler?.(msg);
+  };
+
+  return { handleServerMessage };
+}

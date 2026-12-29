@@ -9,12 +9,10 @@ import {
   resumeSession,
 } from "../api/session";
 import { TutorAudioPlayer } from "../audio/audioPlayer";
-import type { WhiteboardAction } from "../types/dsl";
 import type {
   LessonTrackItem,
   MicMode,
   PlaybackSpeed,
-  ServerWsMessage,
   SessionHandoffMeta,
   SessionLanguage,
   SessionStateSnapshot,
@@ -27,12 +25,14 @@ import {
   getVisibleBoardSummary,
   type PointedElement,
 } from "../whiteboard/pointerTracker";
+import { createBeatQueue } from "./session/beatQueue";
 import { createBoardSync } from "./session/boardSync";
 import {
   WS_OPEN,
   createSessionRuntime,
   type StoreCtx,
 } from "./session/runtime";
+import { createServerMessageHandler } from "./session/serverMessages";
 import { createTrackItems } from "./session/trackItems";
 import { createWsClient } from "./session/wsClient";
 
@@ -199,449 +199,22 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       serializeCurrentBoard,
       restoreSavedBoard,
       syncBranchState,
-      applyBranchOpenIdempotent,
       applyBranchCloseIdempotent,
       attachBoardApi,
       setPointedElement,
       setEquationMode,
     } = board;
-
-    const cancelLocalTurn = (recordTurnId = true) => {
-      const currentTurnId = get().activeTurnId;
-      if (recordTurnId && currentTurnId) {
-        rt.cancelledTurnIds.add(currentTurnId);
-      }
-      rt.cancelFence += 1;
-      rt.workQueue = [];
-      rt.wsClosedBranchCountByTurn.clear();
-      rt.turnDonePending = null;
-      rt.pendingAutoNextBeat = false;
-      audioPlayer.stopAll();
-      set({ activeTurnId: null, activeBeatId: null });
-    };
-
-    const maybeFinishTurn = () => {
-      const pending = rt.turnDonePending;
-      if (!pending || rt.draining || rt.workQueue.length > 0) {
-        return;
-      }
-      if (pending.turnId !== get().activeTurnId) {
-        return;
-      }
-      rt.turnDonePending = null;
-      set({ activeTurnId: null, activeBeatId: null });
-
-      if (pending.objectiveComplete) {
-        set({ status: "idle" });
-        return;
-      }
-
-      const state = get();
-      if (state.snapshot?.mode === "ended" || state.snapshot?.mode === "objective_complete") {
-        set({ status: "idle" });
-        return;
-      }
-
-      if (state.isPaused) {
-        rt.pendingAutoNextBeat = true;
-        set({ status: "paused" });
-        return;
-      }
-
-      if (state.wsConnected) {
-        set({ status: "thinking" });
-        sendWs({ type: "NEXT_BEAT" });
-      } else {
-        set({ status: "idle" });
-      }
-    };
-
-    const drainWorkQueue = async () => {
-      if (rt.draining) {
-        return;
-      }
-      rt.draining = true;
-      const myFence = rt.cancelFence;
-
-      try {
-        while (rt.workQueue.length > 0 && myFence === rt.cancelFence) {
-          const item = rt.workQueue.shift()!;
-          if (item.turnId && rt.cancelledTurnIds.has(item.turnId)) {
-            continue;
-          }
-
-          if (item.kind === "branch_open") {
-            await applyBranchOpenIdempotent(item.branch.title);
-            continue;
-          }
-
-          if (item.kind === "branch_close") {
-            const closed = await applyBranchCloseIdempotent(item.branch.title);
-            if (closed && item.turnId) {
-              rt.wsClosedBranchCountByTurn.set(
-                item.turnId,
-                (rt.wsClosedBranchCountByTurn.get(item.turnId) ?? 0) + 1,
-              );
-            }
-            continue;
-          }
-
-          // Beat execution: filter redundant open_branch/close_branch actions
-          // so WS branch events and DSL actions never double-push/pop.
-          const { beat, turnId } = item;
-          if (turnId !== get().activeTurnId || myFence !== rt.cancelFence) {
-            break;
-          }
-
-          const filteredActions: WhiteboardAction[] = [];
-          const simulatedStack = [...engine.getBranchTitles()];
-          let wsCloseCredits = rt.wsClosedBranchCountByTurn.get(turnId) ?? 0;
-          let openedBranchTitle: string | null = null;
-          let closedBranchTitle: string | null = null;
-
-          for (const action of beat.actions) {
-            if (action.type === "open_branch") {
-              if (
-                simulatedStack.length > 0 &&
-                simulatedStack[simulatedStack.length - 1] === action.title
-              ) {
-                continue;
-              }
-              simulatedStack.push(action.title);
-              openedBranchTitle = action.title;
-            } else if (action.type === "close_branch") {
-              if (wsCloseCredits > 0) {
-                wsCloseCredits -= 1;
-                continue;
-              }
-              if (simulatedStack.length === 0) {
-                continue;
-              }
-              closedBranchTitle = simulatedStack.pop() ?? null;
-            }
-            filteredActions.push(action);
-          }
-          rt.wsClosedBranchCountByTurn.delete(turnId);
-
-          const layoutResult = await engine.applyActions(filteredActions);
-          if (myFence !== rt.cancelFence || turnId !== get().activeTurnId) {
-            break;
-          }
-
-          syncEngineToBoard(layoutResult.filesToAdd, layoutResult.newElements);
-          syncBranchState();
-
-          if (openedBranchTitle) {
-            pushTrackItem({
-              kind: "branch_open",
-              text: `Branch: ${openedBranchTitle}`,
-              branchTitle: openedBranchTitle,
-              inBranch: true,
-            });
-          }
-          if (closedBranchTitle) {
-            pushTrackItem({
-              kind: "branch_close",
-              text: `Returned from ${closedBranchTitle}`,
-              branchTitle: closedBranchTitle,
-              inBranch: false,
-            });
-          }
-
-          const inBranch = engine.getBranchTitles().length > 0;
-          set({
-            activeBeatId: beat.beat_id,
-            currentCaption: beat.speech_text,
-            status: get().isPaused ? "paused" : "speaking",
-          });
-          pushTrackItem({
-            kind: "beat",
-            text: beat.speech_text,
-            beatId: beat.beat_id,
-            language: get().snapshot?.language,
-            inBranch,
-          });
-
-          const playResult = await audioPlayer.playBeatSpeech(
-            beat.beat_id,
-            beat.speech_text,
-            beat.pause_ms ?? 0,
-          );
-          if (myFence !== rt.cancelFence || playResult.aborted) {
-            break;
-          }
-          set({ hasReplayableBeat: audioPlayer.hasReplayableBeat() });
-        }
-      } finally {
-        rt.draining = false;
-      }
-
-      if (myFence === rt.cancelFence) {
-        maybeFinishTurn();
-      }
-    };
-
-    const handleServerMessage = (msg: ServerWsMessage) => {
-      switch (msg.type) {
-        case "SESSION_STATE": {
-          const prevObj = get().snapshot?.current_objective_number;
-          set({ snapshot: msg.snapshot });
-          if (
-            msg.snapshot.current_objective_number !== prevObj &&
-            msg.snapshot.current_objective_title
-          ) {
-            pushTrackItem({
-              kind: "objective",
-              text: `${msg.snapshot.current_objective_number}. ${msg.snapshot.current_objective_title}`,
-              objectiveNumber: msg.snapshot.current_objective_number,
-            });
-          }
-          if (msg.snapshot.mode === "ended") {
-            set({ status: "idle" });
-          }
-          return;
-        }
-
-        case "VOICE_TRANSCRIPT": {
-          const text = msg.text.trim();
-          if (text) {
-            pushTrackItem({
-              kind: "user",
-              text,
-              language: msg.language,
-              inBranch: engine.getBranchTitles().length > 0,
-            });
-          }
-          return;
-        }
-
-        case "TURN_STARTED": {
-          if (rt.cancelledTurnIds.has(msg.turn_id)) {
-            return;
-          }
-          if (get().activeVoiceCapture !== null) {
-            rt.cancelledTurnIds.add(msg.turn_id);
-            return;
-          }
-          rt.turnDonePending = null;
-          set((state) => ({
-            activeTurnId: msg.turn_id,
-            status: state.isPaused ? "paused" : "thinking",
-            snapshot:
-              state.snapshot && typeof msg.prompt_tokens === "number"
-                ? { ...state.snapshot, last_prompt_tokens: msg.prompt_tokens }
-                : state.snapshot,
-          }));
-          return;
-        }
-
-        case "BEAT_ACTIONS": {
-          if (
-            rt.cancelledTurnIds.has(msg.turn_id) ||
-            get().activeTurnId !== msg.turn_id
-          ) {
-            return;
-          }
-          rt.workQueue.push({
-            kind: "beat",
-            turnId: msg.turn_id,
-            beat: msg.beat,
-          });
-          void drainWorkQueue();
-          return;
-        }
-
-        case "TTS_AUDIO_CHUNK": {
-          if (
-            rt.cancelledTurnIds.has(msg.turn_id) ||
-            get().activeTurnId !== msg.turn_id
-          ) {
-            return;
-          }
-          audioPlayer.enqueueChunk({
-            beatId: msg.beat_id,
-            audioB64: msg.audio_b64,
-            mediaType: msg.media_type,
-            chunkIndex: msg.chunk_index,
-          });
-          return;
-        }
-
-        case "BEAT_DONE": {
-          if (
-            rt.cancelledTurnIds.has(msg.turn_id) ||
-            get().activeTurnId !== msg.turn_id
-          ) {
-            return;
-          }
-          audioPlayer.markBeatAudioComplete(msg.beat_id);
-          return;
-        }
-
-        case "TURN_DONE": {
-          if (
-            rt.cancelledTurnIds.has(msg.turn_id) ||
-            get().activeTurnId !== msg.turn_id
-          ) {
-            return;
-          }
-          rt.turnDonePending = {
-            turnId: msg.turn_id,
-            objectiveComplete: msg.objective_complete,
-          };
-          maybeFinishTurn();
-          return;
-        }
-
-        case "TURN_CANCELLED": {
-          rt.cancelledTurnIds.add(msg.turn_id);
-          if (get().activeTurnId === msg.turn_id) {
-            cancelLocalTurn(false);
-            set({ status: get().isPaused ? "paused" : "idle" });
-          }
-          return;
-        }
-
-        case "BRANCH_OPENED": {
-          if (msg.turn_id && rt.cancelledTurnIds.has(msg.turn_id)) {
-            return;
-          }
-          if (
-            msg.turn_id &&
-            get().activeTurnId !== null &&
-            get().activeTurnId !== msg.turn_id
-          ) {
-            return;
-          }
-          rt.workQueue.push({
-            kind: "branch_open",
-            turnId: msg.turn_id ?? null,
-            branch: msg.branch,
-          });
-          void drainWorkQueue();
-          return;
-        }
-
-        case "BRANCH_CLOSED": {
-          if (msg.turn_id && rt.cancelledTurnIds.has(msg.turn_id)) {
-            return;
-          }
-          if (
-            msg.turn_id &&
-            get().activeTurnId !== null &&
-            get().activeTurnId !== msg.turn_id
-          ) {
-            return;
-          }
-          rt.workQueue.push({
-            kind: "branch_close",
-            turnId: msg.turn_id ?? null,
-            branch: msg.branch,
-          });
-          void drainWorkQueue();
-          return;
-        }
-
-        case "HANDOFF_WRITTEN": {
-          set({ lastHandoff: msg.handoff });
-          pushTrackItem({
-            kind: "handoff",
-            text: `Handoff saved: ${msg.handoff.handoff_filename}`,
-          });
-
-          if (rt.pendingLanguageSwitch) {
-            const pending = rt.pendingLanguageSwitch;
-            rt.pendingLanguageSwitch = null;
-            const targetLang = msg.switch_to_language ?? pending.targetLang;
-            void get()
-              .resumeFromHandoff(msg.handoff.handoff_filename, targetLang)
-              .then(pending.resolve, pending.reject);
-            return;
-          }
-
-          if (rt.pendingEndSessionResolve) {
-            const resolve = rt.pendingEndSessionResolve;
-            rt.pendingEndSessionResolve = null;
-            resolve();
-          }
-          return;
-        }
-
-        case "ERROR": {
-          if (msg.turn_id && rt.cancelledTurnIds.has(msg.turn_id)) {
-            return;
-          }
-          if (msg.code === "tts_unavailable") {
-            set({
-              lastError: msg.message,
-              status: msg.recoverable === false ? "error" : get().status,
-            });
-            return;
-          }
-          if (msg.code === "stt_not_installed") {
-            if (get().activeTurnId !== null) {
-              cancelLocalTurn(true);
-            }
-            writePersistedMicMode("off");
-            const hintMessage = /install|download/i.test(msg.message)
-              ? msg.message
-              : `${msg.message} (Install the local faster-whisper model or use text input.)`;
-            set({
-              micMode: "off",
-              activeVoiceCapture: null,
-              latchedPointedElement: null,
-              activeTurnId: null,
-              lastError: hintMessage,
-              status:
-                msg.recoverable === false
-                  ? "error"
-                  : get().isPaused
-                    ? "paused"
-                    : "idle",
-            });
-            return;
-          }
-          if (
-            msg.code === "empty_transcript" ||
-            msg.code === "invalid_audio" ||
-            msg.code === "stt_unavailable"
-          ) {
-            if (get().activeTurnId !== null) {
-              cancelLocalTurn(true);
-            }
-            set({
-              activeVoiceCapture: null,
-              latchedPointedElement: null,
-              activeTurnId: null,
-              lastError: msg.message,
-              status:
-                msg.recoverable === false
-                  ? "error"
-                  : get().isPaused
-                    ? "paused"
-                    : "idle",
-            });
-            return;
-          }
-          const hadActiveTurn = get().activeTurnId !== null;
-          if (hadActiveTurn) {
-            cancelLocalTurn(true);
-          }
-          set({
-            activeVoiceCapture: null,
-            latchedPointedElement: null,
-            lastError: msg.message,
-            activeTurnId: null,
-            status: msg.recoverable === false || hadActiveTurn ? "error" : "idle",
-          });
-          return;
-        }
-
-        case "QUIZ_STARTED":
-        case "QUIZ_RESULT":
-          return;
-      }
-    };
+    const beatQueue = createBeatQueue(ctx, {
+      ...track,
+      ...wsClient,
+      ...board,
+    });
+    const { cancelLocalTurn } = beatQueue;
+    const { handleServerMessage } = createServerMessageHandler(ctx, {
+      ...track,
+      ...beatQueue,
+      writePersistedMicMode,
+    });
 
     const connectSocket = (sessionId: string) =>
       wsClient.connectSocket(sessionId, handleServerMessage);

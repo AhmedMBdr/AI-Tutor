@@ -1,0 +1,212 @@
+import type { WhiteboardAction } from "../../types/dsl";
+import type { BoardSync } from "./boardSync";
+import type { StoreCtx } from "./runtime";
+import type { TrackItems } from "./trackItems";
+import type { WsClient } from "./wsClient";
+
+export type BeatQueue = ReturnType<typeof createBeatQueue>;
+
+export type BeatQueueDeps = Pick<TrackItems, "pushTrackItem"> &
+  Pick<WsClient, "sendWs"> &
+  Pick<
+    BoardSync,
+    | "syncEngineToBoard"
+    | "syncBranchState"
+    | "applyBranchOpenIdempotent"
+    | "applyBranchCloseIdempotent"
+  >;
+
+export function createBeatQueue(
+  ctx: Pick<StoreCtx, "set" | "get" | "rt" | "engine" | "audioPlayer">,
+  deps: BeatQueueDeps,
+) {
+  const { set, get, rt, engine, audioPlayer } = ctx;
+  const {
+    pushTrackItem,
+    sendWs,
+    syncEngineToBoard,
+    syncBranchState,
+    applyBranchOpenIdempotent,
+    applyBranchCloseIdempotent,
+  } = deps;
+
+  const cancelLocalTurn = (recordTurnId = true) => {
+    const currentTurnId = get().activeTurnId;
+    if (recordTurnId && currentTurnId) {
+      rt.cancelledTurnIds.add(currentTurnId);
+    }
+    rt.cancelFence += 1;
+    rt.workQueue = [];
+    rt.wsClosedBranchCountByTurn.clear();
+    rt.turnDonePending = null;
+    rt.pendingAutoNextBeat = false;
+    audioPlayer.stopAll();
+    set({ activeTurnId: null, activeBeatId: null });
+  };
+
+  const maybeFinishTurn = () => {
+    const pending = rt.turnDonePending;
+    if (!pending || rt.draining || rt.workQueue.length > 0) {
+      return;
+    }
+    if (pending.turnId !== get().activeTurnId) {
+      return;
+    }
+    rt.turnDonePending = null;
+    set({ activeTurnId: null, activeBeatId: null });
+
+    if (pending.objectiveComplete) {
+      set({ status: "idle" });
+      return;
+    }
+
+    const state = get();
+    if (
+      state.snapshot?.mode === "ended" ||
+      state.snapshot?.mode === "objective_complete"
+    ) {
+      set({ status: "idle" });
+      return;
+    }
+
+    if (state.isPaused) {
+      rt.pendingAutoNextBeat = true;
+      set({ status: "paused" });
+      return;
+    }
+
+    if (state.wsConnected) {
+      set({ status: "thinking" });
+      sendWs({ type: "NEXT_BEAT" });
+    } else {
+      set({ status: "idle" });
+    }
+  };
+
+  const drainWorkQueue = async () => {
+    if (rt.draining) {
+      return;
+    }
+    rt.draining = true;
+    const myFence = rt.cancelFence;
+
+    try {
+      while (rt.workQueue.length > 0 && myFence === rt.cancelFence) {
+        const item = rt.workQueue.shift()!;
+        if (item.turnId && rt.cancelledTurnIds.has(item.turnId)) {
+          continue;
+        }
+
+        if (item.kind === "branch_open") {
+          await applyBranchOpenIdempotent(item.branch.title);
+          continue;
+        }
+
+        if (item.kind === "branch_close") {
+          const closed = await applyBranchCloseIdempotent(item.branch.title);
+          if (closed && item.turnId) {
+            rt.wsClosedBranchCountByTurn.set(
+              item.turnId,
+              (rt.wsClosedBranchCountByTurn.get(item.turnId) ?? 0) + 1,
+            );
+          }
+          continue;
+        }
+
+        // Beat execution: filter redundant open_branch/close_branch actions
+        // so WS branch events and DSL actions never double-push/pop.
+        const { beat, turnId } = item;
+        if (turnId !== get().activeTurnId || myFence !== rt.cancelFence) {
+          break;
+        }
+
+        const filteredActions: WhiteboardAction[] = [];
+        const simulatedStack = [...engine.getBranchTitles()];
+        let wsCloseCredits = rt.wsClosedBranchCountByTurn.get(turnId) ?? 0;
+        let openedBranchTitle: string | null = null;
+        let closedBranchTitle: string | null = null;
+
+        for (const action of beat.actions) {
+          if (action.type === "open_branch") {
+            if (
+              simulatedStack.length > 0 &&
+              simulatedStack[simulatedStack.length - 1] === action.title
+            ) {
+              continue;
+            }
+            simulatedStack.push(action.title);
+            openedBranchTitle = action.title;
+          } else if (action.type === "close_branch") {
+            if (wsCloseCredits > 0) {
+              wsCloseCredits -= 1;
+              continue;
+            }
+            if (simulatedStack.length === 0) {
+              continue;
+            }
+            closedBranchTitle = simulatedStack.pop() ?? null;
+          }
+          filteredActions.push(action);
+        }
+        rt.wsClosedBranchCountByTurn.delete(turnId);
+
+        const layoutResult = await engine.applyActions(filteredActions);
+        if (myFence !== rt.cancelFence || turnId !== get().activeTurnId) {
+          break;
+        }
+
+        syncEngineToBoard(layoutResult.filesToAdd, layoutResult.newElements);
+        syncBranchState();
+
+        if (openedBranchTitle) {
+          pushTrackItem({
+            kind: "branch_open",
+            text: `Branch: ${openedBranchTitle}`,
+            branchTitle: openedBranchTitle,
+            inBranch: true,
+          });
+        }
+        if (closedBranchTitle) {
+          pushTrackItem({
+            kind: "branch_close",
+            text: `Returned from ${closedBranchTitle}`,
+            branchTitle: closedBranchTitle,
+            inBranch: false,
+          });
+        }
+
+        const inBranch = engine.getBranchTitles().length > 0;
+        set({
+          activeBeatId: beat.beat_id,
+          currentCaption: beat.speech_text,
+          status: get().isPaused ? "paused" : "speaking",
+        });
+        pushTrackItem({
+          kind: "beat",
+          text: beat.speech_text,
+          beatId: beat.beat_id,
+          language: get().snapshot?.language,
+          inBranch,
+        });
+
+        const playResult = await audioPlayer.playBeatSpeech(
+          beat.beat_id,
+          beat.speech_text,
+          beat.pause_ms ?? 0,
+        );
+        if (myFence !== rt.cancelFence || playResult.aborted) {
+          break;
+        }
+        set({ hasReplayableBeat: audioPlayer.hasReplayableBeat() });
+      }
+    } finally {
+      rt.draining = false;
+    }
+
+    if (myFence === rt.cancelFence) {
+      maybeFinishTurn();
+    }
+  };
+
+  return { cancelLocalTurn, maybeFinishTurn, drainWorkQueue };
+}
