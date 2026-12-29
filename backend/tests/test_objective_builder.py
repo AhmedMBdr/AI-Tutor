@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from app.prep.objective_builder import (
+    MAX_EXPAND_MATERIAL_TOKENS,
+    OBJECTIVE_MAX_TOKENS,
+    OUTLINE_MAX_TOKENS,
+    build_objectives,
+    chunk_digest,
+    expand_material,
+)
+from app.prep.token_budget import estimate_tokens
+from app.providers.base import LLMProvider, LLMRequest, LLMResponse
+from app.providers.errors import ProviderUnavailableError
+
+
+def _raw_objective_payload(
+    title: str,
+    *,
+    draw_steps: list[str] | None = None,
+    pages: list[int] | None = None,
+) -> dict[str, Any]:
+    draws = draw_steps or [
+        "Draw array [2, 5, 8, 12] with low=0, high=3",
+        "Highlight mid=1 (value 5) and compare to target=8",
+        "Update low=2 and highlight mid=2 (value 8)",
+    ]
+    return {
+        "title": title,
+        "why_it_matters": "Cuts search work from linear to logarithmic.",
+        "intuition": "Like opening a sorted dictionary in the middle.",
+        "prerequisites": ["Sorted array"],
+        "concepts_md": "Compare the middle element to discard half the range each step.",
+        "worked_example": "Target 8 in [2, 5, 8, 12]:\n1. mid=1 -> 5 < 8\n2. low=2, mid=2 -> found 8.",
+        "code_and_equations": ["mid = (low + high) // 2"],
+        "teaching_steps": [
+            {"goal": f"Step {i}", "draw": draw, "say": f"Explain {draw}."}
+            for i, draw in enumerate(draws, start=1)
+        ],
+        "misconceptions": ["Forgetting to update low to mid + 1"],
+        "quiz_prompt": "Trace target=12 on [2, 5, 8, 12].",
+        "quiz_rubric": ["Checks mid=1 first", "Updates low=2 then low=3"],
+        "source_pages": pages if pages is not None else [1],
+        "diagram_refs": [],
+    }
+
+
+class _RecordingLLM(LLMProvider):
+    def __init__(self, responses: list[str | Exception], *, provider_id: str = "local_llama"):
+        self._responses = list(responses)
+        self._provider_id = provider_id
+        self.calls: list[LLMRequest] = []
+
+    @property
+    def provider_id(self) -> str:
+        return self._provider_id
+
+    async def complete(self, request: LLMRequest, cancel_event=None) -> LLMResponse:
+        self.calls.append(request)
+        item = self._responses[min(len(self.calls) - 1, len(self._responses) - 1)]
+        if isinstance(item, Exception):
+            raise item
+        return LLMResponse(text=item, completion_tokens=120, model="stub")
+
+    async def stream(self, request: LLMRequest, cancel_event=None):
+        yield  # pragma: no cover
+
+
+def _assert_strict_object_schemas(schema: dict[str, Any]) -> None:
+    assert schema.get("additionalProperties") is False
+    for def_schema in schema.get("$defs", {}).values():
+        if def_schema.get("type") == "object":
+            assert def_schema.get("additionalProperties") is False
+
+
+def test_chunk_digest_keeps_headings_and_caps_tokens():
+    chunk = "\n".join(
+        [
+            "# Virtual Memory",
+            "# Virtual Memory",
+            "Paging splits addresses into a page number and offset. Extra filler sentence ignored.",
+            "Key definition: **Page Table** maps VPN to PFN.",
+            "",
+            "## TLB Lookup",
+            "Figure 2.1: TLB sits in front of the page table.",
+            "**Fig. 2.2** shows a two-level lookup.",
+            "",
+            "Another paragraph starts here. " + ("Verbose trailing sentence. " * 200),
+        ]
+    )
+
+    digest = chunk_digest(chunk, max_tokens=250)
+    assert "# Virtual Memory" in digest
+    assert digest.count("# Virtual Memory") == 1
+    assert "## TLB Lookup" in digest
+    assert "**Page Table**" in digest
+    assert "Figure 2.1" in digest
+    assert "**Fig. 2.2**" in digest
+    assert "Paging splits addresses into a page number and offset." in digest
+    assert "Extra filler sentence ignored." not in digest
+    assert estimate_tokens(digest) <= 250
+
+    tight = chunk_digest(chunk, max_tokens=30)
+    assert estimate_tokens(tight) <= 30
+
+
+def test_expand_material_clamps_invalid_parts():
+    chunks = ["Alpha content", "Beta content", "Gamma content"]
+
+    clamped = expand_material(chunks, [0, 9], position=2)
+    assert clamped.startswith("[Part 2]")
+    assert "Beta content" in clamped
+    assert "Alpha content" not in clamped
+
+    ordered = expand_material(chunks, [3, 1, 3, -1, 99], position=2)
+    assert ordered.index("[Part 3]") < ordered.index("[Part 1]")
+    assert ordered.count("[Part 3]") == 1
+
+    huge_chunks = ["word " * 2000, "other " * 2000]
+    capped = expand_material(huge_chunks, [1, 2], position=1)
+    assert estimate_tokens(capped) <= MAX_EXPAND_MATERIAL_TOKENS
+
+
+async def test_build_objectives_two_pass_calls_and_schema():
+    outline = {
+        "objectives": [
+            {
+                "title": "Binary Search Range",
+                "goal": "Maintain [low, high] invariant.",
+                "parts": [1],
+                "prerequisites": ["Sorted array"],
+            },
+            {
+                "title": "Binary Search Trace",
+                "goal": "Trace midpoint updates on concrete values.",
+                "parts": [1],
+                "prerequisites": ["Binary Search Range"],
+            },
+        ]
+    }
+    obj1 = _raw_objective_payload("Binary Search Range", pages=[1])
+    obj2 = _raw_objective_payload(
+        "Binary Search Trace",
+        draw_steps=["Draw [1, 4, 9] with target=9", "Move low=2 to hit 9"],
+        pages=[2],
+    )
+    llm = _RecordingLLM(
+        [json.dumps(outline), json.dumps(obj1), json.dumps(obj2)],
+        provider_id="local_llama",
+    )
+
+    objs = await build_objectives(
+        "# Binary Search\n[page 1]\nSorted array halving.",
+        lecture_title="Search Lecture",
+        llm_provider=llm,
+    )
+
+    assert len(objs) == 2
+    assert len(llm.calls) == 3
+
+    outline_call = llm.calls[0]
+    assert outline_call.enable_thinking is False
+    assert outline_call.max_tokens == OUTLINE_MAX_TOKENS
+    assert outline_call.temperature == 0.2
+    assert outline_call.response_format is not None
+    assert outline_call.response_format["type"] == "json_schema"
+    assert outline_call.response_format["json_schema"]["name"] == "lesson_outline"
+    assert outline_call.response_format["json_schema"]["strict"] is True
+    _assert_strict_object_schemas(outline_call.response_format["json_schema"]["schema"])
+
+    for call in llm.calls[1:]:
+        assert call.enable_thinking is False
+        assert call.max_tokens == OBJECTIVE_MAX_TOKENS
+        assert call.temperature == 0.2
+        assert call.response_format is not None
+        assert call.response_format["type"] == "json_schema"
+        assert call.response_format["json_schema"]["name"] == "lesson_objective"
+        assert call.response_format["json_schema"]["strict"] is True
+        _assert_strict_object_schemas(call.response_format["json_schema"]["schema"])
+
+    assert "ALREADY TAUGHT: nothing yet" in llm.calls[1].messages[1].content
+    assert "ALREADY TAUGHT: Binary Search Range" in llm.calls[2].messages[1].content
+
+    for obj in objs:
+        assert obj.visual_sequence == [step.draw for step in obj.teaching_steps]
+        assert obj.token_count > 0
+
+
+async def test_outline_retry_then_clear_error():
+    bad_outline_llm = _RecordingLLM(["not json", "{still broken"])
+    with pytest.raises(ProviderUnavailableError, match="valid outline JSON for 'Lec'"):
+        await build_objectives("# Intro\nBody.", lecture_title="Lec", llm_provider=bad_outline_llm)
+    assert len(bad_outline_llm.calls) == 2
+
+    valid_outline = json.dumps(
+        {
+            "objectives": [
+                {
+                    "title": "Single Idea",
+                    "goal": "Explain one idea.",
+                    "parts": [1],
+                    "prerequisites": [],
+                }
+            ]
+        }
+    )
+    bad_obj_llm = _RecordingLLM([valid_outline, "bad json", "{missing_fields: true}"])
+    with pytest.raises(ProviderUnavailableError, match="valid objective 1 JSON for 'Lec'"):
+        await build_objectives("# Intro\nBody.", lecture_title="Lec", llm_provider=bad_obj_llm)
+    assert len(bad_obj_llm.calls) == 3
+
+
+async def test_openai_compatible_400_falls_back_from_json_schema():
+    outline_json = json.dumps(
+        {
+            "objectives": [
+                {
+                    "title": "Hash Table Buckets",
+                    "goal": "Map keys to buckets with modulo.",
+                    "parts": [1],
+                    "prerequisites": [],
+                }
+            ]
+        }
+    )
+    obj_json = json.dumps(_raw_objective_payload("Hash Table Buckets"))
+
+    class _FallbackProvider(LLMProvider):
+        def __init__(self, *, reject_json_object: bool = False, provider_id: str = "openai_compatible"):
+            self._reject_json_object = reject_json_object
+            self._provider_id = provider_id
+            self.calls: list[LLMRequest] = []
+
+        @property
+        def provider_id(self) -> str:
+            return self._provider_id
+
+        async def complete(self, request: LLMRequest, cancel_event=None) -> LLMResponse:
+            self.calls.append(request)
+            fmt = request.response_format
+            if fmt is not None and fmt.get("type") == "json_schema":
+                raise ProviderUnavailableError("HTTP 400: json_schema is not supported")
+            if self._reject_json_object and fmt is not None and fmt.get("type") == "json_object":
+                raise ProviderUnavailableError("HTTP 400: json_object is not supported")
+            is_outline = "lesson outline" in request.messages[0].content
+            return LLMResponse(
+                text=outline_json if is_outline else obj_json,
+                completion_tokens=100,
+                model="compat",
+            )
+
+        async def stream(self, request: LLMRequest, cancel_event=None):
+            yield  # pragma: no cover
+
+    compat_json_obj = _FallbackProvider(reject_json_object=False)
+    objs = await build_objectives("# Hashing\nMod buckets.", lecture_title="Hash", llm_provider=compat_json_obj)
+    assert len(objs) == 1
+    assert [c.response_format["type"] if c.response_format else None for c in compat_json_obj.calls] == [
+        "json_schema",
+        "json_object",
+        "json_schema",
+        "json_object",
+    ]
+
+    compat_none = _FallbackProvider(reject_json_object=True)
+    objs2 = await build_objectives("# Hashing\nMod buckets.", lecture_title="Hash", llm_provider=compat_none)
+    assert len(objs2) == 1
+    assert [c.response_format["type"] if c.response_format else None for c in compat_none.calls] == [
+        "json_schema",
+        "json_object",
+        None,
+        "json_schema",
+        "json_object",
+        None,
+    ]
+
+    local_no_fallback = _FallbackProvider(provider_id="local_llama")
+    with pytest.raises(ProviderUnavailableError, match="400"):
+        await build_objectives("# Hashing\nMod buckets.", lecture_title="Hash", llm_provider=local_no_fallback)
+    assert len(local_no_fallback.calls) == 1

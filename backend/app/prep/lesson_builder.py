@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import hashlib
-import json
 from pathlib import Path
 import re
 import shutil
@@ -20,21 +19,16 @@ from app.prep.models import (
     PrepJobStatus,
     VisionModeChoice,
 )
+from app.prep.objective_builder import (
+    _chunk_markdown,
+    _extract_json_object,
+    build_objectives,
+    strip_think_blocks,
+)
 from app.prep.quality import check_figure_grounding, check_objective_quality
 from app.prep.runner import extract_document
-from app.prep.token_budget import (
-    MAX_OBJECTIVE_TOKENS,
-    enforce_objective_token_cap,
-    estimate_tokens,
-)
-from app.providers.base import (
-    ChatMessage,
-    LLMProvider,
-    LLMRequest,
-    VisionProvider,
-    VisionRequest,
-)
-from app.providers.errors import ProviderUnavailableError, VisionUnavailableError
+from app.providers.base import VisionProvider, VisionRequest
+from app.providers.errors import VisionUnavailableError
 from app.providers.registry import ProviderRegistry
 from app.providers.vision import (
     GeminiFreeVisionProvider,
@@ -45,14 +39,10 @@ from app.vault.manager import VaultManager, slugify
 from app.vault.models import (
     DiagramDescription,
     LectureIndex,
-    ObjectiveChunk,
     ObjectiveSummary,
 )
 
-_THINK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
-_CODE_FENCE_RE = re.compile(r"\A```(?:json)?\s*\n?(.*?)\n?```\Z", re.IGNORECASE | re.DOTALL)
 _DIAGRAM_MARKER_RE = re.compile(r"<!--\s*DIAGRAM:([^\s>]+)\s*-->")
-_HEADING_SPLIT_RE = re.compile(r"(?m)(?=^#{1,6}\s+)")
 
 ExtractorFn = Callable[..., Awaitable[ExtractionResult]]
 
@@ -61,50 +51,10 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def strip_think_blocks(text: str) -> str:
-    cleaned = _THINK_RE.sub("", text).strip()
-    fence = _CODE_FENCE_RE.match(cleaned)
-    if fence:
-        cleaned = fence.group(1).strip()
-    return cleaned
-
-
-def _extract_json_object(text: str) -> dict[str, Any]:
-    cleaned = strip_think_blocks(text)
-    try:
-        parsed = json.loads(cleaned)
-        if isinstance(parsed, dict):
-            return parsed
-    except ValueError:
-        pass
-
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start != -1 and end > start:
-        parsed = json.loads(cleaned[start : end + 1])
-        if isinstance(parsed, dict):
-            return parsed
-    raise ValueError("Response did not contain a valid JSON object")
-
-
 def _as_str_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     return [str(item).strip() for item in value if str(item).strip()]
-
-
-def _as_int_list(value: Any) -> list[int]:
-    if not isinstance(value, list):
-        return []
-    out: list[int] = []
-    for item in value:
-        try:
-            num = int(item)
-        except (TypeError, ValueError):
-            continue
-        if num not in out:
-            out.append(num)
-    return out
 
 
 async def ground_diagrams(
@@ -267,221 +217,6 @@ def inject_diagram_descriptions(
         return f"> [Diagram {diag.diagram_id}{page_part}]:{caption_part} [vision skipped{reason_part}]"
 
     return _DIAGRAM_MARKER_RE.sub(_replace, markdown)
-
-
-def _split_oversized_block(text: str, max_tokens: int) -> list[str]:
-    if estimate_tokens(text) <= max_tokens:
-        return [text]
-
-    words = text.split()
-    chunks: list[str] = []
-    current: list[str] = []
-    for word in words:
-        trial = " ".join([*current, word])
-        if current and estimate_tokens(trial) > max_tokens:
-            chunks.append(" ".join(current))
-            current = [word]
-        else:
-            current.append(word)
-    if current:
-        chunks.append(" ".join(current))
-    return chunks
-
-
-def _chunk_markdown(markdown: str, max_chunk_tokens: int) -> list[str]:
-    stripped = markdown.strip()
-    if not stripped:
-        return [""]
-    if estimate_tokens(stripped) <= max_chunk_tokens:
-        return [stripped]
-
-    # Split along headings first, then paragraph breaks, then words if needed.
-    units: list[str] = []
-    for section in _HEADING_SPLIT_RE.split(stripped):
-        section = section.strip()
-        if not section:
-            continue
-        if estimate_tokens(section) <= max_chunk_tokens:
-            units.append(section)
-            continue
-        for para in re.split(r"\n{2,}", section):
-            para = para.strip()
-            if not para:
-                continue
-            units.extend(_split_oversized_block(para, max_chunk_tokens))
-
-    chunks: list[str] = []
-    current = ""
-    for unit in units:
-        if not current:
-            current = unit
-            continue
-        candidate = f"{current}\n\n{unit}"
-        if estimate_tokens(candidate) <= max_chunk_tokens:
-            current = candidate
-        else:
-            chunks.append(current)
-            current = unit
-    if current:
-        chunks.append(current)
-    return chunks or [stripped]
-
-
-def _parse_raw_objectives(text: str) -> list[dict[str, Any]]:
-    data = _extract_json_object(text)
-    raw_list = data.get("objectives")
-    if not isinstance(raw_list, list) or not raw_list:
-        raise ValueError("JSON must include a non-empty 'objectives' list")
-    cleaned: list[dict[str, Any]] = []
-    for item in raw_list:
-        if isinstance(item, dict):
-            cleaned.append(item)
-    if not cleaned:
-        raise ValueError("'objectives' list did not contain valid objects")
-    return cleaned
-
-
-def _merge_two_objectives(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
-    pages = sorted({*_as_int_list(a.get("source_pages")), *_as_int_list(b.get("source_pages"))})
-    title_a = str(a.get("title") or "").strip()
-    title_b = str(b.get("title") or "").strip()
-    merged_title = title_a if not title_b or title_b in title_a else f"{title_a} & {title_b}"
-    concepts_parts = [
-        str(a.get("concepts_md") or "").strip(),
-        str(b.get("concepts_md") or "").strip(),
-    ]
-    return {
-        "title": merged_title[:120],
-        "source_pages": pages,
-        "concepts_md": "\n\n".join(p for p in concepts_parts if p),
-        "code_and_equations": list(
-            dict.fromkeys(
-                _as_str_list(a.get("code_and_equations"))
-                + _as_str_list(b.get("code_and_equations"))
-            )
-        ),
-        "diagram_refs": list(
-            dict.fromkeys(
-                _as_str_list(a.get("diagram_refs")) + _as_str_list(b.get("diagram_refs"))
-            )
-        ),
-        "visual_sequence": _as_str_list(a.get("visual_sequence"))
-        + _as_str_list(b.get("visual_sequence")),
-        "quiz_prompt": str(a.get("quiz_prompt") or b.get("quiz_prompt") or "").strip(),
-        "quiz_rubric": list(
-            dict.fromkeys(
-                _as_str_list(a.get("quiz_rubric")) + _as_str_list(b.get("quiz_rubric"))
-            )
-        ),
-    }
-
-
-async def build_objectives(
-    grounded_markdown: str,
-    *,
-    lecture_title: str,
-    llm_provider: LLMProvider,
-    max_chunk_tokens: int = 2600,
-    max_objective_tokens: int = MAX_OBJECTIVE_TOKENS,
-) -> list[ObjectiveChunk]:
-    chunks = _chunk_markdown(grounded_markdown, max_chunk_tokens)
-    total_chunks = len(chunks)
-    system_prompt = (
-        "You are an expert CS curriculum designer building concise whiteboard-first lesson objectives. "
-        "Return strictly valid JSON with a top-level key 'objectives' containing a list of objects. "
-        "Each objective must have keys: title (str), source_pages (list[int]), concepts_md (concise Markdown), "
-        "code_and_equations (list[str]), diagram_refs (list[str] of fig-XXX IDs), "
-        "visual_sequence (list[str] of whiteboard steps), quiz_prompt (str), quiz_rubric (list[str]). "
-        f"Keep each objective concise so it stays well under {max_objective_tokens} tokens."
-    )
-
-    raw_objectives: list[dict[str, Any]] = []
-    target_per_chunk = "3 to 6" if total_chunks == 1 else "1 to 3"
-
-    for idx, chunk in enumerate(chunks, start=1):
-        user_prompt = (
-            f"Lecture: {lecture_title}\n"
-            f"Part {idx} of {total_chunks}.\n"
-            f"Extract {target_per_chunk} cohesive learning objectives from the material below.\n\n"
-            f"{chunk}"
-        )
-        base_messages = [
-            ChatMessage(role="system", content=system_prompt),
-            ChatMessage(role="user", content=user_prompt),
-        ]
-
-        parsed: list[dict[str, Any]] | None = None
-        last_err: Exception | None = None
-        for attempt in range(2):
-            messages = list(base_messages)
-            if attempt == 1:
-                messages.append(
-                    ChatMessage(
-                        role="user",
-                        content=(
-                            "Your previous reply was not valid JSON matching the schema. "
-                            'Return ONLY a single valid JSON object: {"objectives": [...]}.'
-                        ),
-                    )
-                )
-            resp = await llm_provider.complete(
-                LLMRequest(
-                    messages=messages,
-                    max_tokens=4096,
-                    temperature=0.2,
-                    enable_thinking=False,
-                    response_format={"type": "json_object"},
-                )
-            )
-            try:
-                parsed = _parse_raw_objectives(resp.text)
-                break
-            except ValueError as exc:
-                last_err = exc
-
-        if parsed is None:
-            raise ProviderUnavailableError(
-                f"LLM failed to produce valid objectives JSON for '{lecture_title}': {last_err}"
-            )
-        raw_objectives.extend(parsed)
-
-    # Cap at 8 objectives by merging the smallest adjacent pair while preserving lecture order.
-    while len(raw_objectives) > 8:
-        best_idx = min(
-            range(len(raw_objectives) - 1),
-            key=lambda i: len(str(raw_objectives[i].get("concepts_md") or ""))
-            + len(str(raw_objectives[i + 1].get("concepts_md") or "")),
-        )
-        merged = _merge_two_objectives(raw_objectives[best_idx], raw_objectives[best_idx + 1])
-        raw_objectives[best_idx : best_idx + 2] = [merged]
-
-    used_slugs: set[str] = set()
-    final_objectives: list[ObjectiveChunk] = []
-    for number, raw in enumerate(raw_objectives, start=1):
-        title = str(raw.get("title") or f"Objective {number}").strip()
-        base_slug = slugify(title)
-        unique_slug = base_slug
-        suffix = 2
-        while unique_slug in used_slugs:
-            unique_slug = f"{base_slug}-{suffix}"
-            suffix += 1
-        used_slugs.add(unique_slug)
-
-        obj = ObjectiveChunk(
-            number=number,
-            slug=unique_slug,
-            title=title,
-            source_pages=_as_int_list(raw.get("source_pages")),
-            concepts_md=str(raw.get("concepts_md") or title).strip(),
-            code_and_equations=_as_str_list(raw.get("code_and_equations")),
-            diagram_refs=_as_str_list(raw.get("diagram_refs")),
-            visual_sequence=_as_str_list(raw.get("visual_sequence")),
-            quiz_prompt=str(raw.get("quiz_prompt") or f"Explain {title} on the whiteboard.").strip(),
-            quiz_rubric=_as_str_list(raw.get("quiz_rubric")),
-        )
-        final_objectives.append(enforce_objective_token_cap(obj, max_objective_tokens))
-
-    return final_objectives
 
 
 def _hash_file_sha256(path: Path) -> str:

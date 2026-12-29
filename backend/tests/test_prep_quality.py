@@ -134,21 +134,36 @@ class _StubLLM(LLMProvider):
         return "stub_llm"
 
     async def complete(self, request: LLMRequest, cancel_event=None) -> LLMResponse:
-        payload = {
-            "objectives": [
-                {
-                    "title": "Greedy Choice",
-                    "source_pages": [1],
-                    "concepts_md": "Pick earliest finish time.",
-                    "worked_example": "",
-                    "code_and_equations": [],
-                    "diagram_refs": [],
-                    "visual_sequence": ["Draw interval bar", "Arrow to next"],
-                    "quiz_prompt": "Select intervals.",
-                    "quiz_rubric": ["Student confuses start and finish times"],
-                }
-            ]
-        }
+        if "lesson outline" in request.messages[0].content:
+            payload = {
+                "objectives": [
+                    {
+                        "title": "Greedy Choice",
+                        "goal": "Pick compatible intervals by earliest finish time.",
+                        "parts": [1],
+                        "prerequisites": [],
+                    }
+                ]
+            }
+        else:
+            payload = {
+                "title": "Greedy Choice",
+                "why_it_matters": "Maximizes non-overlapping intervals.",
+                "intuition": "Finish early to leave room for more.",
+                "prerequisites": [],
+                "concepts_md": "Pick earliest finish time.",
+                "worked_example": "",
+                "code_and_equations": [],
+                "teaching_steps": [
+                    {"goal": "Show bar", "draw": "Draw interval bar", "say": "Pick first."},
+                    {"goal": "Advance", "draw": "Arrow to next", "say": "Skip overlaps."},
+                ],
+                "misconceptions": [],
+                "quiz_prompt": "Select intervals.",
+                "quiz_rubric": ["Student confuses start and finish times"],
+                "source_pages": [1],
+                "diagram_refs": [],
+            }
         return LLMResponse(text=json.dumps(payload), completion_tokens=100, model="stub")
 
     async def stream(self, request: LLMRequest, cancel_event=None):

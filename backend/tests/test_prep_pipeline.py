@@ -45,6 +45,7 @@ class FakeLLM(LLMProvider):
     def __init__(self, payloads: list[str] | None = None):
         self.calls: list[LLMRequest] = []
         self._payloads = payloads or []
+        self._objective_idx = 0
 
     @property
     def provider_id(self) -> str:
@@ -52,48 +53,94 @@ class FakeLLM(LLMProvider):
 
     async def complete(self, request: LLMRequest, cancel_event=None) -> LLMResponse:
         self.calls.append(request)
-        if self._payloads:
-            text = self._payloads[min(len(self.calls) - 1, len(self._payloads) - 1)]
-        else:
-            text = "<think>planning chunks</think>" + json.dumps(
+        call_idx = len(self.calls) - 1
+        if call_idx < len(self._payloads):
+            text = self._payloads[call_idx]
+        elif "lesson outline" in request.messages[0].content:
+            text = "<think>planning outline</think>" + json.dumps(
                 {
                     "objectives": [
                         {
-                            "title": f"Objective {len(self.calls)}A",
-                            "source_pages": [1, 2],
-                            "concepts_md": "Virtual memory splits addresses into VPN and offset. "
-                            * 220,
-                            "code_and_equations": ["PA = frame * 4096 + offset"],
-                            "diagram_refs": ["fig-001"],
-                            "visual_sequence": ["Draw VA box", "Arrow to Page Table"],
-                            "quiz_prompt": "Map VA 0x1024 through the page table.",
-                            "quiz_rubric": ["Correct VPN", "Correct offset"],
+                            "title": "Virtual Address Splitting",
+                            "goal": "Split a virtual address into VPN and page offset.",
+                            "parts": [1],
+                            "prerequisites": ["Binary addresses"],
                         },
                         {
-                            "title": f"Objective {len(self.calls)}B",
-                            "source_pages": [3],
-                            "concepts_md": "TLB caches recent VPN-to-frame translations.",
-                            "code_and_equations": [
-                                "EAT = hit * (t_tlb + t_mem) + (1 - hit) * (t_tlb + 2*t_mem)"
-                            ],
-                            "diagram_refs": [],
-                            "visual_sequence": ["Draw TLB lookup before PT"],
-                            "quiz_prompt": "Compute EAT for 90% TLB hit rate.",
-                            "quiz_rubric": ["Substitutes hit=0.9 cleanly"],
+                            "title": "TLB Lookup Latency",
+                            "goal": "Compute effective access time with a TLB hit rate.",
+                            "parts": [2],
+                            "prerequisites": ["Virtual Address Splitting"],
                         },
                         {
-                            "title": f"Objective {len(self.calls)}C",
-                            "source_pages": [4],
-                            "concepts_md": "Multi-level page tables avoid allocating unused PTEs.",
-                            "code_and_equations": [],
-                            "diagram_refs": [],
-                            "visual_sequence": ["Draw 2-level directory -> table"],
-                            "quiz_prompt": "Sketch a 2-level page table lookup.",
-                            "quiz_rubric": ["Shows outer + inner index"],
+                            "title": "Two-Level Page Tables",
+                            "goal": "Trace outer directory and inner table indexing.",
+                            "parts": [3],
+                            "prerequisites": ["Virtual Address Splitting"],
                         },
                     ]
                 }
             )
+        else:
+            defaults = [
+                {
+                    "title": "Virtual Address Splitting",
+                    "why_it_matters": "Isolates process address spaces without contiguous RAM.",
+                    "intuition": "Like looking up a book chapter and page number.",
+                    "prerequisites": ["Binary addresses"],
+                    "concepts_md": "Virtual memory splits addresses into VPN and offset. " * 220,
+                    "worked_example": "VA 0x1024 with 4096-byte pages -> VPN 1, offset 0x024.",
+                    "code_and_equations": ["PA = frame * 4096 + offset"],
+                    "teaching_steps": [
+                        {"goal": "Split VA", "draw": "Draw VA 0x1024 split into VPN=1 | offset=0x024", "say": "Top bits pick the page."},
+                        {"goal": "Lookup PT", "draw": "Arrow from VPN=1 to Page Table entry frame=5", "say": "Replace VPN with frame."},
+                    ],
+                    "misconceptions": ["Translating the offset bits instead of copying them"],
+                    "quiz_prompt": "Map VA 0x1024 through the page table.",
+                    "quiz_rubric": ["Correct VPN", "Correct offset"],
+                    "source_pages": [1, 2],
+                    "diagram_refs": ["fig-001"],
+                },
+                {
+                    "title": "TLB Lookup Latency",
+                    "why_it_matters": "Avoids two RAM accesses on every instruction.",
+                    "intuition": "A sticky note of recent page translations on the CPU.",
+                    "prerequisites": ["Virtual Address Splitting"],
+                    "concepts_md": "TLB caches recent VPN-to-frame translations.",
+                    "worked_example": "With hit=0.9, t_tlb=10ns, t_mem=100ns -> EAT = 120ns.",
+                    "code_and_equations": [
+                        "EAT = hit * (t_tlb + t_mem) + (1 - hit) * (t_tlb + 2*t_mem)"
+                    ],
+                    "teaching_steps": [
+                        {"goal": "Check TLB", "draw": "Draw TLB lookup before PT with hit=0.9", "say": "Check cache first."},
+                    ],
+                    "misconceptions": ["Forgetting to add t_tlb on a TLB miss"],
+                    "quiz_prompt": "Compute EAT for 90% TLB hit rate.",
+                    "quiz_rubric": ["Substitutes hit=0.9 cleanly"],
+                    "source_pages": [3],
+                    "diagram_refs": [],
+                },
+                {
+                    "title": "Two-Level Page Tables",
+                    "why_it_matters": "Saves memory when a process uses sparse address ranges.",
+                    "intuition": "Only print chapters of a directory that actually have entries.",
+                    "prerequisites": ["Virtual Address Splitting"],
+                    "concepts_md": "Multi-level page tables avoid allocating unused PTEs.",
+                    "worked_example": "Split 20-bit VPN into 10-bit outer index and 10-bit inner index.",
+                    "code_and_equations": [],
+                    "teaching_steps": [
+                        {"goal": "Two-level walk", "draw": "Draw 2-level directory index 3 -> table index 7", "say": "Walk outer then inner."},
+                    ],
+                    "misconceptions": ["Allocating all inner tables upfront"],
+                    "quiz_prompt": "Sketch a 2-level page table lookup.",
+                    "quiz_rubric": ["Shows outer + inner index"],
+                    "source_pages": [4],
+                    "diagram_refs": [],
+                },
+            ]
+            item = defaults[self._objective_idx % len(defaults)]
+            self._objective_idx += 1
+            text = "<think>expanding objective</think>" + json.dumps(item)
         return LLMResponse(text=text, completion_tokens=300, model="fake")
 
     async def stream(self, request: LLMRequest, cancel_event=None):
@@ -398,26 +445,22 @@ def test_objective_put_keeps_steps_in_sync(tmp_path: Path):
 
 
 async def test_build_objectives_retries_bad_json_and_fails_on_second_invalid():
-    valid_payload = json.dumps(
+    valid_outline = json.dumps(
         {
             "objectives": [
                 {
                     "title": f"Obj {i}",
-                    "source_pages": [i],
-                    "concepts_md": f"Concept {i}",
-                    "code_and_equations": [],
-                    "diagram_refs": [],
-                    "visual_sequence": ["Draw box"],
-                    "quiz_prompt": f"Quiz {i}",
-                    "quiz_rubric": ["Rubric"],
+                    "goal": f"Explain goal {i}.",
+                    "parts": [1],
+                    "prerequisites": [],
                 }
                 for i in range(1, 4)
             ]
         }
     )
-    retrying_llm = FakeLLM(["not valid json at all", valid_payload])
+    retrying_llm = FakeLLM(["not valid json at all", valid_outline])
     objs = await build_objectives("# Short", lecture_title="Lec", llm_provider=retrying_llm)
-    assert len(retrying_llm.calls) == 2
+    assert len(retrying_llm.calls) == 5
     assert len(objs) == 3
 
     always_bad_llm = FakeLLM(["still not json", "{broken"])
