@@ -93,7 +93,11 @@ def _language_rule(language: SessionLanguage) -> str:
         return "LANGUAGE: Write feedback and explanations in natural Egyptian Arabic; keep CS terms, code, equations, option labels, and board annotations in English."
     return "LANGUAGE: Write clear, concise English."
 
-def _verbal_fallback_prompt(item: QuizItem, language: SessionLanguage) -> str:
+def _verbal_fallback_prompt(item: QuizItem, language: SessionLanguage, *, missing_canvas: bool = False) -> str:
+    if missing_canvas:
+        if language == "ar-EG":
+            return f"لم يتم استلام صورة للسبورة (اللوحة فارغة). ارسم إجابتك أو اشرحلي شفهياً في 15 ثانية: {item.prompt}"
+        return f"No drawing snapshot was received (the whiteboard appears empty). Draw your answer or walk me through it in about 15 seconds: {item.prompt}"
     if language == "ar-EG":
         return f"التصحيح بالصورة غير متاح حالياً. في حوالي 15 ثانية، اشرحلي اللي رسمته على السبورة بخصوص: {item.prompt}"
     return f"Vision grading is currently unavailable. In about 15 seconds, walk me through what you drew for: {item.prompt}"
@@ -298,8 +302,12 @@ async def _grade_whiteboard(
             board_actions=actions, answering_style_notes=parsed.answering_style_notes.strip(),
         )
     if ctx.vision is None or not canvas_png_bytes:
+        missing_canvas = ctx.vision is not None and not canvas_png_bytes
         reason = "Vision provider is not configured." if ctx.vision is None else "Canvas PNG snapshot was not provided."
-        return NeedsVerbalFallback(item_id=item.item_id, reason=reason, prompt=_verbal_fallback_prompt(item, ctx.language))
+        return NeedsVerbalFallback(
+            item_id=item.item_id, reason=reason,
+            prompt=_verbal_fallback_prompt(item, ctx.language, missing_canvas=missing_canvas),
+        )
     vision_prompt = "\n".join([
         render_prompt("quiz_grade_vision", language_rule=_language_rule(ctx.language)), "",
         _objective_context(ctx.objective), f"Quiz Prompt: {item.prompt}",

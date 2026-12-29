@@ -811,3 +811,39 @@ async def test_api_provider_includes_all_60_candidates_without_truncating_block(
     user_msg = llm.requests[0].messages[1].content
     missing = [q.question_id for q in verbose_questions if f"[{q.question_id}]" not in user_msg]
     assert missing == [], f"API candidate block truncated {len(missing)} questions: {missing[:5]}"
+
+
+@pytest.mark.asyncio
+async def test_fresh_upload_alignment_clears_unverified_target_objective_number() -> None:
+    exam = _make_os_mock_exam()
+    # During fresh upload (existing_objectives=None), LLM guesses target_objective_number=2
+    # before objectives even exist; align_exam_to_lecture MUST discard that guess to None.
+    llm = FakeLLM(
+        [
+            json.dumps(
+                {
+                    "matched_questions": [
+                        {
+                            "question_id": "q-057",
+                            "target_objective_number": 2,
+                            "target_topic": "POSIX API and system calls",
+                            "teaching_emphasis": "Distinguish API wrappers from kernel system calls.",
+                            "distractor_trap": "Confusing C library calls with direct traps.",
+                        }
+                    ],
+                    "lecture_focus_notes": ["Emphasize API vs system call boundary."],
+                }
+            )
+        ]
+    )
+    plan = await align_exam_to_lecture(
+        exam,
+        lecture_title="Chapter 2: Operating-System Structures",
+        chunks=_ch2_lecture_chunks(),
+        llm_provider=llm,
+        existing_objectives=None,
+    )
+    assert plan.alignment_mode == "matched_questions"
+    assert len(plan.matched_cues) == 1
+    assert plan.matched_cues[0].question_id == "q-057"
+    assert plan.matched_cues[0].target_objective_number is None

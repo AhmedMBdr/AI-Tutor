@@ -2032,4 +2032,270 @@ describe("sessionStore", () => {
     await endPromise;
     expect(useStore.getState().quiz).toBeNull();
   });
+
+  it("test_quiz_hint_turn_does_not_auto_next_beat_or_wipe_whiteboard_drawing", async () => {
+    const sockets: MockWebSocket[] = [];
+    const studentStroke = { id: "freehand-1", type: "freedraw", isDeleted: false };
+    const quizScene = {
+      type: "excalidraw",
+      version: 2,
+      elements: [studentStroke],
+      appState: {},
+      files: {},
+    };
+    const boardAdapter = {
+      render: vi.fn(),
+      serialize: vi.fn(() => quizScene),
+      restore: vi.fn(() => ({ elements: [studentStroke], appState: {}, files: {} })),
+      isEditingText: vi.fn(() => false),
+      setDrawingMode: vi.fn(),
+      exportImage: vi.fn(async () => ({ pngBase64: "abc", width: 100, height: 100 })),
+      getStudentElements: vi.fn(() => [studentStroke]),
+      clearForQuiz: vi.fn(),
+    };
+    const audioPlayer = {
+      enqueueChunk: vi.fn(),
+      markBeatAudioComplete: vi.fn(),
+      playBeatSpeech: vi.fn(async () => ({ aborted: false, usedFallback: true })),
+      replayLastBeat: vi.fn(async () => ({ aborted: false, usedFallback: true })),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      stopAll: vi.fn(),
+      setPlaybackRate: vi.fn(),
+      getPlaybackRate: vi.fn(() => 1 as const),
+      setMuted: vi.fn(),
+      isMuted: vi.fn(() => false),
+      hasReplayableBeat: vi.fn(() => true),
+    } as unknown as TutorAudioPlayer;
+
+    const engine = new WhiteboardLayoutEngine();
+    const useStore = createSessionStore({
+      engine,
+      audioPlayer,
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot({ mode: "quiz" })),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot({ mode: "quiz" })),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoard(boardAdapter);
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    ws.receive({
+      type: "QUIZ_STARTED",
+      objective_number: 1,
+      quiz_prompt: "Draw the page table.",
+      items: [
+        {
+          item_id: "obj-01-wb-1",
+          format: "whiteboard_draw",
+          source: "default_whiteboard",
+          exam_question_id: null,
+          prompt: "Draw the page table.",
+          options: [],
+          rubric: [],
+          explanation_hint: "",
+          starter_actions: [],
+        },
+      ],
+      current_index: 0,
+      vision_available: true,
+      exam_alignment_mode: "none",
+      exam_title: "",
+      lesson_board_filename: null,
+    });
+    boardAdapter.render.mockClear();
+
+    // 1. Speech-only hint beat (actions: []) must NOT render over student drawing and must NOT send NEXT_BEAT.
+    ws.receive({ type: "TURN_STARTED", turn_id: "t-hint-1" });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t-hint-1",
+      beat_id: "b-hint-1",
+      beat: { beat_id: "b-hint-1", speech_text: "Check the offset bits first.", actions: [] },
+    });
+    ws.receive({ type: "TURN_DONE", turn_id: "t-hint-1", objective_complete: false });
+    await flushAsync();
+
+    expect(boardAdapter.render).not.toHaveBeenCalled();
+    expect(ws.sent.some((m) => m.type === "NEXT_BEAT")).toBe(false);
+    expect(useStore.getState().status).toBe("idle");
+
+    // 2. If a hint beat unexpectedly includes actions, student strokes MUST be snapshotted into baseSnapshot first.
+    ws.receive({ type: "TURN_STARTED", turn_id: "t-hint-2" });
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t-hint-2",
+      beat_id: "b-hint-2",
+      beat: {
+        beat_id: "b-hint-2",
+        speech_text: "Here is a reminder note.",
+        actions: [{ type: "add_node", id: "hint_note", kind: "note", label: "4KB = 2^12" }],
+      },
+    });
+    ws.receive({ type: "TURN_DONE", turn_id: "t-hint-2", objective_complete: false });
+    await flushAsync();
+
+    expect(engine.getSceneGraph().baseSnapshot?.elements).toHaveLength(1);
+    expect(ws.sent.some((m) => m.type === "NEXT_BEAT")).toBe(false);
+    expect(useStore.getState().status).toBe("idle");
+  });
+
+  it("test_empty_whiteboard_submit_shows_error_without_sending_submit_quiz", async () => {
+    const sockets: MockWebSocket[] = [];
+    const boardAdapter = {
+      render: vi.fn(),
+      serialize: vi.fn(() => ({ type: "excalidraw", version: 2, elements: [], appState: {}, files: {} })),
+      restore: vi.fn(() => ({ elements: [], appState: {}, files: {} })),
+      isEditingText: vi.fn(() => false),
+      setDrawingMode: vi.fn(),
+      exportImage: vi.fn(async () => null),
+      getStudentElements: vi.fn(() => []),
+      clearForQuiz: vi.fn(),
+    };
+
+    const useStore = createSessionStore({
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot({ mode: "quiz" })),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot({ mode: "quiz" })),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoard(boardAdapter);
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    ws.receive({
+      type: "QUIZ_STARTED",
+      objective_number: 1,
+      quiz_prompt: "Draw the page table.",
+      items: [
+        {
+          item_id: "obj-01-wb-1",
+          format: "whiteboard_draw",
+          source: "default_whiteboard",
+          exam_question_id: null,
+          prompt: "Draw the page table.",
+          options: [],
+          rubric: [],
+          explanation_hint: "",
+          starter_actions: [],
+        },
+      ],
+      current_index: 0,
+      vision_available: true,
+      exam_alignment_mode: "none",
+      exam_title: "",
+      lesson_board_filename: null,
+    });
+
+    await useStore.getState().submitQuizDrawing();
+    expect(ws.sent.some((m) => m.type === "SUBMIT_QUIZ")).toBe(false);
+    expect(useStore.getState().quiz?.submitting).toBe(false);
+    expect(useStore.getState().status).toBe("idle");
+    expect(useStore.getState().lastError).toBe("Draw on the whiteboard before submitting.");
+  });
+
+  it("test_start_objective_current_pill_mid_quiz_restores_saved_lesson_board", async () => {
+    const sockets: MockWebSocket[] = [];
+    const savedLessonScene = {
+      type: "excalidraw",
+      version: 2,
+      elements: [{ id: "lesson_box", type: "rectangle", isDeleted: false }],
+      appState: {},
+      files: {},
+    };
+    const boardAdapter = {
+      render: vi.fn(),
+      serialize: vi.fn(() => savedLessonScene),
+      restore: vi.fn(() => ({
+        elements: savedLessonScene.elements,
+        appState: {},
+        files: {},
+      })),
+      isEditingText: vi.fn(() => false),
+      setDrawingMode: vi.fn(),
+      exportImage: vi.fn(async () => null),
+      getStudentElements: vi.fn(() => []),
+      clearForQuiz: vi.fn(),
+    };
+
+    const useStore = createSessionStore({
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () =>
+          makeSnapshot({ mode: "objective_complete", current_objective_index: 0 }),
+        ),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () =>
+          makeSnapshot({ mode: "objective_complete", current_objective_index: 0 }),
+        ),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoard(boardAdapter);
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    useStore.getState().startQuiz();
+    ws.receive({
+      type: "QUIZ_STARTED",
+      objective_number: 1,
+      quiz_prompt: "Draw the page table.",
+      items: [
+        {
+          item_id: "obj-01-wb-1",
+          format: "whiteboard_draw",
+          source: "default_whiteboard",
+          exam_question_id: null,
+          prompt: "Draw the page table.",
+          options: [],
+          rubric: [],
+          explanation_hint: "",
+          starter_actions: [],
+        },
+      ],
+      current_index: 0,
+      vision_available: true,
+      exam_alignment_mode: "none",
+      exam_title: "",
+      lesson_board_filename: null,
+    });
+    boardAdapter.restore.mockClear();
+
+    // Clicking the CURRENT objective pill (index 0) mid-quiz restores savedLessonScene.
+    useStore.getState().startObjective(0);
+    expect(boardAdapter.restore).toHaveBeenCalledWith(savedLessonScene);
+    expect(useStore.getState().quiz).toBeNull();
+    expect(boardAdapter.setDrawingMode).toHaveBeenLastCalledWith(false);
+  });
 });

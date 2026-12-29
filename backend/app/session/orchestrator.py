@@ -322,6 +322,9 @@ class SessionOrchestrator:
         objective_index: int | None = None,
         board_scene: dict[str, Any] | None = None,
     ) -> PreparedTurnContext:
+        if self.mode == "quiz" or self.quiz_manager.active is not None:
+            self.quiz_manager.close_quiz()
+            self.mode = "main"
         transition_handoff: SessionHandoffMeta | None = None
         if objective_index is not None and objective_index != self.current_objective_index:
             if not (0 <= objective_index < len(self.lecture.objectives)):
@@ -535,6 +538,8 @@ class SessionOrchestrator:
         assistant_text = " ".join(b.speech_text.strip() for b in committed_beats if b.speech_text.strip())
         if assistant_text:
             self.rolling_turns.append(DialogueTurn(role="assistant", text=assistant_text))
+        if self.mode == "quiz":
+            return False
 
         total_steps = len(self.current_objective.visual_sequence)
         if prepared.advances_visual_step and not self.branch_stack:

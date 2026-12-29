@@ -37,7 +37,9 @@ export function QuizVerbalFallbackBar({
       }}
     >
       <div style={{ fontSize: "11.5px", fontWeight: 700, color: "var(--accent-branch)" }}>
-        Verbal Walkthrough Mode (No Vision Model Active)
+        {/snapshot|empty/i.test(fallback.reason)
+          ? "Verbal Walkthrough Mode (Missing Whiteboard Snapshot)"
+          : "Verbal Walkthrough Mode (No Vision Model Active)"}
       </div>
       <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
         {fallback.reason}

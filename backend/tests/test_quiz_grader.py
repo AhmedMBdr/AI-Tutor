@@ -683,3 +683,31 @@ def test_structured_response_schemas_are_strict_and_all_required() -> None:
         props = set(schema.get("properties", {}).keys())
         required = set(schema.get("required", []))
         assert props == required, f"{cls.__name__} must require every property without defaults"
+
+
+def test_whiteboard_missing_canvas_with_vision_available_uses_empty_snapshot_prompt() -> None:
+    obj = _sample_objective(1)
+    item = QuizItem(
+        item_id="obj-01-wb-empty",
+        format="whiteboard_draw",
+        source="default_whiteboard",
+        prompt="Draw the shell-to-kernel interaction.",
+        rubric=["Shows User -> Shell -> Kernel"],
+    )
+    vision = FakeVision([])
+
+    res = asyncio.run(
+        grade_quiz_submission(
+            item=item,
+            objective=obj,
+            language="en",
+            llm_provider=FakeLLM([]),
+            vision_provider=vision,
+            canvas_png_bytes=None,
+            student_elements=[],
+        )
+    )
+    assert isinstance(res, NeedsVerbalFallback)
+    assert "unavailable" not in res.prompt.lower()
+    assert "empty" in res.prompt.lower() or "snapshot" in res.prompt.lower()
+    assert len(vision.requests) == 0

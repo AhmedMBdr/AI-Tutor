@@ -139,7 +139,7 @@ class QuizWsHandlers:
 
     async def _grade_and_emit_submission(self, raw_msg: dict[str, Any]) -> None:
         active = self.orchestrator.quiz_manager.active
-        if active is None:
+        if self.orchestrator.mode != "quiz" or active is None:
             await self._send_error("quiz_not_active", "No active quiz session.")
             return
         raw_item_id = _opt_str(raw_msg.get("item_id"))
@@ -221,7 +221,7 @@ class QuizWsHandlers:
     async def on_retry_quiz_item(self, raw_msg: dict[str, Any]) -> None:
         await self._cancel_active_work()
         active = self.orchestrator.quiz_manager.active
-        if active is None:
+        if self.orchestrator.mode != "quiz" or active is None:
             await self._send_error("quiz_not_active", "No active quiz session.")
             return
         active.awaiting_verbal_walkthrough = False
@@ -231,7 +231,7 @@ class QuizWsHandlers:
     async def on_next_quiz_item(self, raw_msg: dict[str, Any]) -> None:
         await self._cancel_active_work()
         active = self.orchestrator.quiz_manager.active
-        if active is None:
+        if self.orchestrator.mode != "quiz" or active is None:
             await self._send_error("quiz_not_active", "No active quiz session.")
             return
         advanced, next_idx = self.orchestrator.quiz_manager.advance_item()
@@ -242,8 +242,13 @@ class QuizWsHandlers:
 
     async def on_exit_quiz(self, raw_msg: dict[str, Any]) -> None:
         await self._cancel_active_work()
+        was_in_quiz = (
+            self.orchestrator.mode == "quiz"
+            or self.orchestrator.quiz_manager.active is not None
+        )
         summary = self.orchestrator.quiz_manager.close_quiz()
-        self.orchestrator.mode = "objective_complete"
+        if was_in_quiz:
+            self.orchestrator.mode = "objective_complete"
         await self._safe_send({
             "type": "QUIZ_CLOSED",
             "objective_number": summary["objective_number"] or self.orchestrator.current_objective.number,

@@ -133,7 +133,7 @@ def _exam_focus_block(
 ) -> str:
     if exam_plan is None or exam_plan.alignment_mode != "matched_questions":
         return ""
-    from app.prep.exam_aligner import _format_cue_focus, _sanitize_focus_text
+    from app.prep.exam_aligner import _format_cue_focus, _sanitize_focus_text, _tokenize
 
     lines: list[str] = []
     if objective_number is None:
@@ -146,10 +146,10 @@ def _exam_focus_block(
     else:
         matched = [c for c in exam_plan.matched_cues if c.target_objective_number == objective_number]
         if not matched and objective_text:
-            obj_words = set(re.findall(r"[a-z0-9]{3,}", objective_text.lower()))
+            obj_words = _tokenize(objective_text)
             matched = [
                 c for c in exam_plan.matched_cues
-                if obj_words & set(re.findall(r"[a-z0-9]{3,}", f"{c.target_topic} {c.teaching_emphasis} {c.distractor_trap}".lower()))
+                if obj_words & _tokenize(f"{c.target_topic} {c.teaching_emphasis} {c.distractor_trap}")
             ]
         lines.extend(_format_cue_focus(c) for c in matched)
         if not lines:

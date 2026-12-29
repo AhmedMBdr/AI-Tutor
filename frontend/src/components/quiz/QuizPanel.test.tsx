@@ -93,6 +93,7 @@ function makeSnapshot(overrides: Partial<SessionStateSnapshot> = {}): SessionSta
 describe("QuizPanel, QuizModeBanner & TutorModeBanners", () => {
   const originalActions = {
     startQuiz: useSessionStore.getState().startQuiz,
+    interruptAndSendText: useSessionStore.getState().interruptAndSendText,
     submitQuizAnswer: useSessionStore.getState().submitQuizAnswer,
     submitQuizDrawing: useSessionStore.getState().submitQuizDrawing,
     submitVerbalWalkthrough: useSessionStore.getState().submitVerbalWalkthrough,
@@ -112,10 +113,12 @@ describe("QuizPanel, QuizModeBanner & TutorModeBanners", () => {
   });
 
   afterEach(() => {
-    useSessionStore.setState({
-      ...originalActions,
-      quiz: null,
-      snapshot: null,
+    act(() => {
+      useSessionStore.setState({
+        ...originalActions,
+        quiz: null,
+        snapshot: null,
+      });
     });
     vi.restoreAllMocks();
   });
@@ -249,5 +252,42 @@ describe("QuizPanel, QuizModeBanner & TutorModeBanners", () => {
     expect(banner).toHaveTextContent(/Question 1 \/ 2/i);
     fireEvent.click(screen.getByRole("button", { name: /exit quiz/i }));
     expect(exitQuiz).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders_ask_hint_and_practice_on_whiteboard_controls_in_quiz_mode_banner", () => {
+    const interruptAndSendText = vi.fn();
+    const startQuiz = vi.fn();
+    useSessionStore.setState({
+      status: "idle",
+      quiz: makeQuizState({ currentIndex: 0, activeItem: mcqItem, submitting: false }),
+      interruptAndSendText,
+      startQuiz,
+    });
+
+    const { rerender } = render(<QuizModeBanner />);
+
+    const hintBtn = screen.getByRole("button", { name: /ask hint/i });
+    const practiceBtn = screen.getByRole("button", { name: /practice on whiteboard/i });
+    expect(hintBtn).not.toBeDisabled();
+    expect(practiceBtn).not.toBeDisabled();
+
+    fireEvent.click(hintBtn);
+    expect(interruptAndSendText).toHaveBeenCalledWith(
+      "Give me a Socratic hint for this quiz question.",
+    );
+
+    fireEvent.click(practiceBtn);
+    expect(startQuiz).toHaveBeenCalledWith("whiteboard_draw");
+
+    // Disabled while thinking/submitting; Practice on Whiteboard hidden on whiteboard_draw item.
+    act(() => {
+      useSessionStore.setState({
+        status: "thinking",
+        quiz: makeQuizState({ currentIndex: 1, activeItem: drawItem, submitting: false }),
+      });
+    });
+    rerender(<QuizModeBanner />);
+    expect(screen.getByRole("button", { name: /ask hint/i })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /practice on whiteboard/i })).toBeNull();
   });
 });

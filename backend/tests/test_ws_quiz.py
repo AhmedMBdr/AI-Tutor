@@ -724,3 +724,174 @@ def test_ws_exit_quiz_restores_objective_complete_mode(tmp_path: Path) -> None:
                 assert state2["snapshot"]["mode"] == "objective_complete"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_ws_quiz_hint_after_objective_complete_preserves_quiz_mode_and_finish_phrase(
+    tmp_path: Path,
+) -> None:
+    vault, store = _seed_quiz_vault(tmp_path, with_alignment=False)
+    hint_turn = json.dumps(
+        {
+            "beats": [
+                {
+                    "beat_id": "b-hint-1",
+                    "speech_text": "Think about how many bits represent 4KB before drawing the split.",
+                    "actions": [],
+                }
+            ]
+        }
+    )
+    llm = _FakeLLM(streams=[[hint_turn]])
+    tts = _FakeTTS()
+    stt = _FakeSTT(["I'm finished"])
+    vision = _FakeVision(available=True)
+    session_registry = SessionRegistry(store)
+    providers = _FakeProviders(llm, tts, stt, vision)
+
+    app.dependency_overrides[get_session_registry] = lambda: session_registry
+    app.dependency_overrides[get_ws_provider_registry] = lambda: providers
+    try:
+        with TestClient(app) as client:
+            session_id = client.post(
+                "/api/sessions", json={"lecture_slug": "os-paging", "language": "en"}
+            ).json()["session_id"]
+
+            # Simulate post-objective-complete state (visual_step_index == total_steps)
+            orch = session_registry.get_session(session_id)
+            orch.visual_step_index = len(orch.current_objective.visual_sequence)
+            orch.mode = "objective_complete"
+
+            with client.websocket_connect(f"/ws/session/{session_id}") as ws:
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+                ws.send_json({"type": "START_QUIZ"})
+                started = ws.receive_json()
+                item_id = started["items"][0]["item_id"]
+                assert ws.receive_json()["snapshot"]["mode"] == "quiz"
+
+                ws.send_json({"type": "USER_TEXT", "text": "Give me a hint please"})
+                msgs = _receive_until(ws, "TURN_DONE")
+                turn_done = msgs[-1]
+                assert turn_done["objective_complete"] is False
+
+                # Prompt must NOT tell LLM to draw initial nodes on empty canvas, and must ask for actions: []
+                assert len(llm.stream_requests) == 1
+                user_prompt = llm.stream_requests[0].messages[-1].content
+                assert "Canvas is currently empty" not in user_prompt
+                assert "actions: []" in user_prompt
+
+                # Orchestrator must STILL be in quiz mode (not reverted to objective_complete)
+                post_hint_state = ws.receive_json()
+                assert post_hint_state["type"] == "SESSION_STATE"
+                assert post_hint_state["snapshot"]["mode"] == "quiz"
+                assert orch.mode == "quiz"
+                assert orch.visual_step_index == len(orch.current_objective.visual_sequence)
+
+                # Subsequent finish phrase must still be intercepted as QUIZ_FINISH_REQUESTED
+                ws.send_json({"type": "USER_TEXT", "text": "I'm finished"})
+                finish_msg = ws.receive_json()
+                assert finish_msg["type"] == "QUIZ_FINISH_REQUESTED"
+                assert finish_msg["item_id"] == item_id
+
+            events = _read_telemetry(vault, session_id)
+            assert [e for e in events if e.get("event") == "objective_completed"] == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_ws_start_objective_mid_quiz_closes_quiz_and_resets_mode(tmp_path: Path) -> None:
+    vault, store = _seed_quiz_vault(tmp_path, with_alignment=True)
+    # Add a second objective to test both same-index and different-index START_OBJECTIVE.
+    detail = vault.read_lecture_detail("os-paging")
+    obj2 = ObjectiveChunk(
+        number=2,
+        slug="tlb-caching",
+        title="TLB Caching",
+        source_pages=[3],
+        concepts_md="The TLB caches VPN-to-frame translations.",
+        visual_sequence=[
+            "Draw TLB lookup before page table.",
+            "Show TLB hit returning physical frame directly.",
+        ],
+        quiz_prompt="Draw TLB hit vs miss.",
+        quiz_rubric=["Shows TLB hit path"],
+        token_count=60,
+    )
+    index = detail.index.model_copy(
+        update={
+            "objectives": [
+                *detail.index.objectives,
+                ObjectiveSummary(
+                    number=2,
+                    slug=obj2.slug,
+                    title=obj2.title,
+                    filename=f"obj-02-{obj2.slug}.md",
+                    token_count=obj2.token_count,
+                    source_pages=obj2.source_pages,
+                ),
+            ]
+        }
+    )
+    vault.write_lecture(index, [*detail.objectives, obj2], detail.diagrams)
+
+    lesson_beat = json.dumps(
+        {"beats": [{"beat_id": "b-1", "speech_text": "Back to the lesson.", "actions": []}]}
+    )
+    llm = _FakeLLM(streams=[[lesson_beat], [lesson_beat]])
+    tts = _FakeTTS()
+    stt = _FakeSTT(["unused"])
+    vision = _FakeVision(available=True)
+    session_registry = SessionRegistry(store)
+    providers = _FakeProviders(llm, tts, stt, vision)
+
+    app.dependency_overrides[get_session_registry] = lambda: session_registry
+    app.dependency_overrides[get_ws_provider_registry] = lambda: providers
+    try:
+        with TestClient(app) as client:
+            session_id = client.post(
+                "/api/sessions", json={"lecture_slug": "os-paging", "language": "en"}
+            ).json()["session_id"]
+            orch = session_registry.get_session(session_id)
+
+            with client.websocket_connect(f"/ws/session/{session_id}") as ws:
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+
+                # 1. Start quiz, then click SAME objective (0)
+                ws.send_json({"type": "START_QUIZ"})
+                started = ws.receive_json()
+                item_id = started["items"][0]["item_id"]
+                assert ws.receive_json()["snapshot"]["mode"] == "quiz"
+
+                ws.send_json({"type": "START_OBJECTIVE", "objective_index": 0})
+                _receive_until(ws, "TURN_DONE")
+                state_after_obj0 = ws.receive_json()
+                assert state_after_obj0["type"] == "SESSION_STATE"
+                assert state_after_obj0["snapshot"]["mode"] == "main"
+                assert orch.mode == "main"
+                assert orch.quiz_manager.active is None
+
+                # Stale quiz commands must be rejected and EXIT_QUIZ must not corrupt mode
+                ws.send_json({"type": "SUBMIT_QUIZ", "item_id": item_id, "selected_option": "B"})
+                err = ws.receive_json()
+                assert err["type"] == "ERROR"
+                assert err["code"] == "quiz_not_active"
+
+                ws.send_json({"type": "EXIT_QUIZ"})
+                assert ws.receive_json()["type"] == "QUIZ_CLOSED"
+                state_after_exit = ws.receive_json()
+                assert state_after_exit["snapshot"]["mode"] == "main"
+
+                # 2. Start quiz again, then switch to DIFFERENT objective (1)
+                ws.send_json({"type": "START_QUIZ"})
+                assert ws.receive_json()["type"] == "QUIZ_STARTED"
+                assert ws.receive_json()["snapshot"]["mode"] == "quiz"
+
+                ws.send_json({"type": "START_OBJECTIVE", "objective_index": 1})
+                _receive_until(ws, "TURN_DONE")
+                state_after_obj1 = ws.receive_json()
+                assert state_after_obj1["type"] == "SESSION_STATE"
+                assert state_after_obj1["snapshot"]["mode"] == "main"
+                assert orch.current_objective_index == 1
+                assert orch.mode == "main"
+                assert orch.quiz_manager.active is None
+    finally:
+        app.dependency_overrides.clear()

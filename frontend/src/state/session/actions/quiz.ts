@@ -91,11 +91,16 @@ export function createQuizActions(
       try { exported = await rt.board.exportImage({ maxSidePx: 1024 }); } catch { exported = null; }
     }
     if (get().quiz?.activeItem?.item_id !== itemId) return;
+    const studentElements = rt.board ? rt.board.getStudentElements() : [];
+    if (!exported && studentElements.length === 0) {
+      patchQuiz({ submitting: false }, { status: "idle", lastError: "Draw on the whiteboard before submitting." });
+      return;
+    }
     sendWs({
       type: "SUBMIT_QUIZ",
       item_id: itemId,
       canvas_png_b64: exported?.pngBase64 ?? null,
-      student_elements: rt.board ? rt.board.getStudentElements() : [],
+      student_elements: studentElements,
     });
   };
 
@@ -113,11 +118,13 @@ export function createQuizActions(
   };
 
   const retryQuizItem = () => {
+    audioPlayer.stopAll();
     patchQuiz({ ...EMPTY_DRAFT }, { lastError: null });
     sendWs({ type: "RETRY_QUIZ_ITEM" });
   };
 
   const nextQuizItem = () => {
+    audioPlayer.stopAll();
     patchQuiz({ submitting: false, lastResult: null, verbalFallback: null }, { lastError: null });
     sendWs({ type: "NEXT_QUIZ_ITEM" });
   };
@@ -209,12 +216,16 @@ export function createQuizActions(
           });
         }
         void engine.applyActions(msg.board_actions).then((res) => {
-          if (get().quiz?.activeItem?.item_id === msg.item_id) syncEngineToBoard(res.newElements.map((el) => el.id));
+          const cur = get().quiz;
+          if (cur?.activeItem?.item_id === msg.item_id && cur?.lastResult?.item_id === msg.item_id) {
+            syncEngineToBoard(res.newElements.map((el) => el.id));
+          }
         });
       }
     },
 
     onQuizFeedbackAudio: (msg: QuizMsg<"QUIZ_FEEDBACK_AUDIO">) => {
+      audioPlayer.stopAll();
       const beatId = `quiz-${msg.item_id}-${++rt.quizAudioSeq}`;
       audioPlayer.enqueueChunk({ beatId, audioB64: msg.audio_b64, mediaType: msg.media_type });
       audioPlayer.markBeatAudioComplete(beatId);

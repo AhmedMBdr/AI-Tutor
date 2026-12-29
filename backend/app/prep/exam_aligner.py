@@ -213,7 +213,7 @@ async def align_exam_to_lecture(
         if qid not in valid_ids or qid in seen_ids:
             continue
         seen_ids.add(qid)
-        tnum = item.target_objective_number
+        tnum = None if existing_objectives is None else item.target_objective_number
         if tnum is not None and (tnum <= 0 or (valid_obj_nums is not None and tnum not in valid_obj_nums)):
             tnum = None
         validated.append(MatchedExamCue(

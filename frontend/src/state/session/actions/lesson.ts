@@ -11,6 +11,7 @@ export type LessonActionDeps = Pick<TrackItems, "pushTrackItem"> &
   Pick<
     BoardSync,
     | "clearPendingRestore"
+    | "restoreSavedBoard"
     | "syncEngineToBoard"
     | "serializeCurrentBoard"
     | "syncBranchState"
@@ -27,6 +28,7 @@ export function createLessonActions(
     sendWs,
     cancelLocalTurn,
     clearPendingRestore,
+    restoreSavedBoard,
     syncEngineToBoard,
     serializeCurrentBoard,
     syncBranchState,
@@ -47,6 +49,9 @@ export function createLessonActions(
       if (get().quiz !== null || savedLessonBoard !== null) {
         rt.savedLessonBoardBeforeQuiz = null;
         rt.board?.setDrawingMode(false);
+        if (!switchingObjective && savedLessonBoard !== null) {
+          restoreSavedBoard(savedLessonBoard);
+        }
       }
       const boardScene = switchingObjective
         ? (savedLessonBoard ?? serializeCurrentBoard())
