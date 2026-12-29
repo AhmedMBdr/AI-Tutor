@@ -1,3 +1,4 @@
+# FROZEN Phase-0 copy. Production source of truth: backend/app/models/dsl.py
 from __future__ import annotations
 
 import re

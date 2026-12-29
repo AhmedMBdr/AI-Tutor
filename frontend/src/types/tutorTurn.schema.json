@@ -1,0 +1,416 @@
+{
+  "$defs": {
+    "AddNodeAction": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "box",
+            "ellipse",
+            "diamond",
+            "code",
+            "equation",
+            "note"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "type": {
+          "const": "add_node",
+          "title": "Type",
+          "type": "string"
+        },
+        "zone": {
+          "anyOf": [
+            {
+              "enum": [
+                "header",
+                "left",
+                "center",
+                "right",
+                "bottom"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zone"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "kind",
+        "label"
+      ],
+      "title": "AddNodeAction",
+      "type": "object"
+    },
+    "AddTableAction": {
+      "additionalProperties": false,
+      "properties": {
+        "headers": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Headers",
+          "type": "array"
+        },
+        "highlight_cells": {
+          "anyOf": [
+            {
+              "items": {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Highlight Cells"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "type": {
+          "const": "add_table",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "headers",
+        "rows"
+      ],
+      "title": "AddTableAction",
+      "type": "object"
+    },
+    "AnnotateAction": {
+      "additionalProperties": false,
+      "properties": {
+        "target_id": {
+          "minLength": 1,
+          "title": "Target Id",
+          "type": "string"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "annotate",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_id",
+        "text"
+      ],
+      "title": "AnnotateAction",
+      "type": "object"
+    },
+    "Beat": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "add_node": "#/$defs/AddNodeAction",
+                "add_table": "#/$defs/AddTableAction",
+                "annotate": "#/$defs/AnnotateAction",
+                "close_branch": "#/$defs/CloseBranchAction",
+                "connect": "#/$defs/ConnectAction",
+                "highlight": "#/$defs/HighlightAction",
+                "open_branch": "#/$defs/OpenBranchAction",
+                "replace_simplified": "#/$defs/ReplaceSimplifiedAction"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/AddNodeAction"
+              },
+              {
+                "$ref": "#/$defs/ConnectAction"
+              },
+              {
+                "$ref": "#/$defs/AddTableAction"
+              },
+              {
+                "$ref": "#/$defs/HighlightAction"
+              },
+              {
+                "$ref": "#/$defs/AnnotateAction"
+              },
+              {
+                "$ref": "#/$defs/ReplaceSimplifiedAction"
+              },
+              {
+                "$ref": "#/$defs/OpenBranchAction"
+              },
+              {
+                "$ref": "#/$defs/CloseBranchAction"
+              }
+            ]
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "beat_id": {
+          "minLength": 1,
+          "title": "Beat Id",
+          "type": "string"
+        },
+        "pause_ms": {
+          "default": 600,
+          "maximum": 5000,
+          "minimum": 0,
+          "title": "Pause Ms",
+          "type": "integer"
+        },
+        "speech_text": {
+          "minLength": 1,
+          "title": "Speech Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "beat_id",
+        "speech_text",
+        "actions"
+      ],
+      "title": "Beat",
+      "type": "object"
+    },
+    "CloseBranchAction": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "close_branch",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "CloseBranchAction",
+      "type": "object"
+    },
+    "ConnectAction": {
+      "additionalProperties": false,
+      "properties": {
+        "from_id": {
+          "minLength": 1,
+          "title": "From Id",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "to_id": {
+          "minLength": 1,
+          "title": "To Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "connect",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "from_id",
+        "to_id"
+      ],
+      "title": "ConnectAction",
+      "type": "object"
+    },
+    "HighlightAction": {
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Ids",
+          "type": "array"
+        },
+        "style": {
+          "enum": [
+            "focus",
+            "warn",
+            "success"
+          ],
+          "title": "Style",
+          "type": "string"
+        },
+        "type": {
+          "const": "highlight",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "ids",
+        "style"
+      ],
+      "title": "HighlightAction",
+      "type": "object"
+    },
+    "OpenBranchAction": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "type": {
+          "const": "open_branch",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "title"
+      ],
+      "title": "OpenBranchAction",
+      "type": "object"
+    },
+    "ReplaceSimplifiedAction": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "add_node": "#/$defs/AddNodeAction",
+                "add_table": "#/$defs/AddTableAction",
+                "annotate": "#/$defs/AnnotateAction",
+                "connect": "#/$defs/ConnectAction",
+                "highlight": "#/$defs/HighlightAction"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/AddNodeAction"
+              },
+              {
+                "$ref": "#/$defs/ConnectAction"
+              },
+              {
+                "$ref": "#/$defs/AddTableAction"
+              },
+              {
+                "$ref": "#/$defs/HighlightAction"
+              },
+              {
+                "$ref": "#/$defs/AnnotateAction"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Actions",
+          "type": "array"
+        },
+        "type": {
+          "const": "replace_simplified",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "actions"
+      ],
+      "title": "ReplaceSimplifiedAction",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "beats": {
+      "items": {
+        "$ref": "#/$defs/Beat"
+      },
+      "minItems": 1,
+      "title": "Beats",
+      "type": "array"
+    },
+    "topic": {
+      "minLength": 1,
+      "title": "Topic",
+      "type": "string"
+    }
+  },
+  "required": [
+    "topic",
+    "beats"
+  ],
+  "title": "TutorTurn",
+  "type": "object"
+}
