@@ -174,6 +174,16 @@ export const usePrepStore = create<PrepState>((set, get) => ({
 
   stopPolling: () => {
     clearPollResources();
+    set((state) => ({
+      uploading: false,
+      aligningExam: false,
+      activeJob:
+        state.activeJob &&
+        state.activeJob.stage !== "ready" &&
+        state.activeJob.stage !== "failed"
+          ? null
+          : state.activeJob,
+    }));
   },
 
   loadLectures: async () => {
@@ -200,7 +210,7 @@ export const usePrepStore = create<PrepState>((set, get) => ({
   startUpload: async (file, opts) => {
     clearPollResources();
     const gen = pollGeneration;
-    set({ uploading: true, error: null });
+    set({ uploading: true, aligningExam: false, error: null });
 
     try {
       const initialJob = await uploadLecture(file, opts);
@@ -227,7 +237,7 @@ export const usePrepStore = create<PrepState>((set, get) => ({
     }
     clearPollResources();
     const gen = pollGeneration;
-    set({ aligningExam: true, error: null });
+    set({ aligningExam: true, uploading: false, error: null });
 
     try {
       const initialJob = await alignLectureWithExam(slug, {

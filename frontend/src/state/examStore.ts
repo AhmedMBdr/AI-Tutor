@@ -48,6 +48,15 @@ export const useExamStore = create<ExamState>((set, get) => ({
 
   stopExamPolling: () => {
     clearExamPollResources();
+    set((state) => ({
+      uploadingExam: false,
+      activeExamJob:
+        state.activeExamJob &&
+        state.activeExamJob.stage !== "ready" &&
+        state.activeExamJob.stage !== "failed"
+          ? null
+          : state.activeExamJob,
+    }));
   },
 
   loadExams: async () => {

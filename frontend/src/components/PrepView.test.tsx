@@ -923,4 +923,91 @@ describe("PrepView", () => {
       screen.getByText(/distinguish tlb hit latency vs multi-level page walk latency/i),
     ).toBeInTheDocument();
   });
+
+  it("resets aligningExam, uploading, and non-terminal activeJob on unmount so remounted PrepView is not locked out", async () => {
+    vi.useFakeTimers();
+
+    const examEntry = {
+      slug: "os-midterm-2025",
+      title: "OS Midterm 2025",
+      source_filename: "os-midterm-2025.pdf",
+      source_hash: "examhash",
+      question_count: 10,
+      has_answer_key: true,
+      dominant_format: "mcq",
+      created_at: "2026-12-29T10:00:00Z",
+      updated_at: "2026-12-29T10:00:00Z",
+      warnings: [],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([sampleLectureSummary]));
+      }
+      if (url === "/api/exams" && method === "GET") {
+        return Promise.resolve(jsonResponse([examEntry]));
+      }
+      if (url === "/api/lectures/virtual-memory-basics/align-exam" && method === "POST") {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              job_id: "align-lock-1",
+              stage: "aligning_exam",
+              progress: 0.3,
+              source_filename: "lecture05.pdf",
+              lecture_slug: "virtual-memory-basics",
+              warnings: [],
+              error: null,
+              ocr_engine_used: "",
+              peak_rss_mb: null,
+            } satisfies PrepJobStatus,
+            202,
+          ),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    usePrepStore.setState({
+      lectures: [sampleLectureSummary],
+      selectedLecture: sampleLectureDetail,
+    });
+    useExamStore.setState({ exams: [examEntry] });
+
+    const { unmount } = render(<PrepView />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    fireEvent.change(screen.getByLabelText(/exam to align/i), {
+      target: { value: "os-midterm-2025" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^align exam$/i }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(usePrepStore.getState().aligningExam).toBe(true);
+    expect(screen.getByRole("button", { name: /aligning/i })).toBeDisabled();
+
+    // Unmount mid-alignment (e.g. user switches tab)
+    unmount();
+
+    expect(usePrepStore.getState().aligningExam).toBe(false);
+    expect(usePrepStore.getState().uploading).toBe(false);
+    expect(usePrepStore.getState().activeJob).toBeNull();
+
+    // Remounting PrepView shows unlocked controls
+    render(<PrepView />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: /^align exam$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^prepare lecture$/i })).toBeInTheDocument();
+  });
 });

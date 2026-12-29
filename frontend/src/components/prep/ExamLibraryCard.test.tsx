@@ -146,4 +146,53 @@ describe("ExamLibraryCard", () => {
       expect(screen.queryByText("OS Midterm 2025")).not.toBeInTheDocument();
     });
   });
+
+  it("resets uploadingExam and clears non-terminal activeExamJob on stopExamPolling so UI is not locked out", async () => {
+    vi.useFakeTimers();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/exams/upload" && method === "POST") {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              job_id: "ex-job-lock",
+              stage: "extracting",
+              progress: 0.2,
+              source_filename: "midterm.pdf",
+              exam_slug: null,
+              question_count: 0,
+              warnings: [],
+              error: null,
+            } satisfies ExamJobStatus,
+            202,
+          ),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    render(<ExamLibraryCard vaultValid={true} />);
+
+    const fileInput = screen.getByLabelText(/exam file/i) as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["%PDF-1.4"], "midterm.pdf", { type: "application/pdf" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /upload exam/i }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole("button", { name: /analyzing/i })).toBeDisabled();
+
+    act(() => {
+      useExamStore.getState().stopExamPolling();
+    });
+
+    expect(useExamStore.getState().uploadingExam).toBe(false);
+    expect(useExamStore.getState().activeExamJob).toBeNull();
+    expect(screen.getByRole("button", { name: /upload exam/i })).not.toBeDisabled();
+  });
 });
