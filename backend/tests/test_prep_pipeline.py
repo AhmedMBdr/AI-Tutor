@@ -290,6 +290,44 @@ def test_enforce_cap_trims_new_fields_before_concepts():
     assert capped.concepts_md == concepts
 
 
+def test_enforce_cap_preserves_teaching_steps_and_syncs_empty_visual_sequence():
+    from app.vault.models import TeachingStep
+
+    oversized = ObjectiveChunk(
+        number=1,
+        slug="steps-without-visual",
+        title="Binary Search Steps",
+        source_pages=[1],
+        concepts_md="Binary search narrows [low, high] by comparing mid.",
+        visual_sequence=[],
+        teaching_steps=[
+            TeachingStep(
+                goal="Show array bounds",
+                draw="Draw array [2, 5, 8, 12] with low=0, high=3",
+                say="Start at the outer bounds.",
+            ),
+            TeachingStep(
+                goal="Verbose goal " * 120,
+                draw="Highlight mid=1 (value 5) and compare to target 8",
+                say="Verbose spoken narration explaining every detail. " * 120,
+            ),
+        ],
+        quiz_prompt="Trace target=8.",
+        quiz_rubric=["Checks mid"],
+    )
+    capped = enforce_objective_token_cap(oversized, max_tokens=200)
+    assert capped.token_count <= 200
+    assert len(capped.teaching_steps) == 2
+    assert capped.visual_sequence == [
+        "Draw array [2, 5, 8, 12] with low=0, high=3",
+        "Highlight mid=1 (value 5) and compare to target 8",
+    ]
+    assert [s.draw for s in capped.teaching_steps] == capped.visual_sequence
+    assert capped.teaching_steps[0].goal == "Show array bounds"
+    assert capped.teaching_steps[1].goal == ""
+    assert capped.teaching_steps[1].say == ""
+
+
 def test_objective_put_keeps_steps_in_sync(tmp_path: Path):
     from app.vault.models import LectureIndex, TeachingStep
 

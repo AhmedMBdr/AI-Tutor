@@ -158,10 +158,7 @@ def _finalize_capped(
         candidate.teaching_steps != original.teaching_steps
         or candidate.visual_sequence != original.visual_sequence
     ):
-        if candidate.teaching_steps and not candidate.visual_sequence:
-            candidate = candidate.model_copy(update={"teaching_steps": []})
-        else:
-            candidate = sync_visual_sequence(candidate)
+        candidate = sync_visual_sequence(candidate)
         tokens = estimate_tokens(render_objective_text_for_budget(candidate))
     return candidate.model_copy(update={"token_count": tokens})
 
