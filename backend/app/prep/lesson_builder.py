@@ -20,6 +20,7 @@ from app.prep.models import (
     PrepJobStatus,
     VisionModeChoice,
 )
+from app.prep.quality import check_figure_grounding, check_objective_quality
 from app.prep.runner import extract_document
 from app.prep.token_budget import (
     MAX_OBJECTIVE_TOKENS,
@@ -704,6 +705,11 @@ class PrepJobManager:
                 lecture_title=lecture_title,
                 llm_provider=self._registry.get_llm(),
             )
+
+            warnings = list(warnings)
+            warnings.extend(check_figure_grounding(extraction.markdown, len(diagrams)))
+            for obj in objectives:
+                warnings.extend(check_objective_quality(obj))
 
             now = _utc_now_iso()
             summaries = [
