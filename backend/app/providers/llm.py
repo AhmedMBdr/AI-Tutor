@@ -26,6 +26,10 @@ def _sanitize(text: str, secret: str) -> str:
     return text.replace(secret, "[REDACTED]") if secret else text
 
 
+def _exc_detail(exc: Exception, secret: str) -> str:
+    return _sanitize(str(exc), secret) or type(exc).__name__
+
+
 class _BaseOpenAIChatLLM(LLMProvider):
     def __init__(
         self,
@@ -33,7 +37,7 @@ class _BaseOpenAIChatLLM(LLMProvider):
         default_model: str,
         api_key: str = "",
         client: httpx.AsyncClient | None = None,
-        timeout_s: float = 60.0,
+        timeout_s: float = 300.0,
     ) -> None:
         self._base_url = base_url.strip().rstrip("/")
         self._default_model = default_model.strip()
@@ -93,7 +97,7 @@ class _BaseOpenAIChatLLM(LLMProvider):
             resp = await post_task
         except httpx.HTTPError as exc:
             raise ProviderUnavailableError(
-                f"{self.provider_id} request failed: {_sanitize(str(exc), self._api_key)}"
+                f"{self.provider_id} request failed: {_exc_detail(exc, self._api_key)}"
             ) from exc
         finally:
             if not post_task.done():
@@ -223,7 +227,7 @@ class _BaseOpenAIChatLLM(LLMProvider):
                         )
         except httpx.HTTPError as exc:
             raise ProviderUnavailableError(
-                f"{self.provider_id} stream failed: {_sanitize(str(exc), self._api_key)}"
+                f"{self.provider_id} stream failed: {_exc_detail(exc, self._api_key)}"
             ) from exc
 
         if not emitted_final:
@@ -246,7 +250,7 @@ class LocalLlamaProvider(_BaseOpenAIChatLLM):
         base_url: str,
         default_model: str = "local",
         client: httpx.AsyncClient | None = None,
-        timeout_s: float = 60.0,
+        timeout_s: float = 900.0,
     ) -> None:
         if not base_url.strip():
             raise ProviderUnavailableError("local_llama requires a non-empty base_url")
@@ -268,7 +272,7 @@ class OpenAICompatibleLLMProvider(_BaseOpenAIChatLLM):
         model: str,
         api_key: str = "",
         client: httpx.AsyncClient | None = None,
-        timeout_s: float = 60.0,
+        timeout_s: float = 300.0,
     ) -> None:
         if not base_url.strip() or not model.strip():
             raise ProviderUnavailableError("openai_compatible requires non-empty base_url and model")

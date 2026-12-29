@@ -172,7 +172,7 @@ async def test_prep_pipeline_graceful_vision_skip_long_doc_chunking_and_token_ca
         long_md, lecture_title="OS-09", llm_provider=llm, max_chunk_tokens=1500
     )
     assert len(llm.calls) >= 2
-    assert all(call.enable_thinking is True for call in llm.calls)
+    assert all(call.enable_thinking is False for call in llm.calls)
     assert 3 <= len(objs) <= 8
     assert all(1 <= obj.token_count <= MAX_OBJECTIVE_TOKENS for obj in objs)
 

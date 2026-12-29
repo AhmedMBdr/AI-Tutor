@@ -253,3 +253,15 @@ async def test_mid_flight_cancellation_races_and_closes_stream():
                 )
         finally:
             await canceller
+
+
+async def test_local_llama_timeout_default_and_empty_http_error_detail():
+    assert LocalLlamaProvider("http://127.0.0.1:8081")._timeout_s == 900.0
+
+    def timeout_handler(req: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(timeout_handler)) as c:
+        prov = LocalLlamaProvider("http://127.0.0.1:8081", client=c)
+        with pytest.raises(ProviderUnavailableError, match="local_llama request failed: ReadTimeout"):
+            await prov.complete(LLMRequest(messages=[ChatMessage(role="user", content="hi")]))

@@ -70,6 +70,55 @@ async def test_whisper_cpu_bypasses_pyav_and_raises_model_not_installed_for_ar_e
     assert "moeshawky/faster-whisper-small-egyptian-arabic" in str(exc.value)
 
 
+async def test_faster_whisper_normalizes_quiet_audio_and_falls_back_when_vad_empty(tmp_path: Path):
+    en_dir = tmp_path / "small.en"
+    en_dir.mkdir()
+    (en_dir / "model.bin").write_bytes(b"fake")
+
+    calls: list[tuple[bool | None, str | None, float]] = []
+
+    class FakeSeg:
+        text = "Explain virtual memory."
+
+    class FakeWhisper:
+        def transcribe(self, audio, **kw):
+            calls.append((kw.get("vad_filter"), kw.get("language"), float(np.max(np.abs(audio)))))
+            if kw.get("vad_filter"):
+                return [], object()
+            return [FakeSeg()], object()
+
+    prov = FasterWhisperCPUProvider(cache_root=tmp_path, model_factory=lambda *a, **kw: FakeWhisper())
+
+    # Quiet non-silent 16kHz clip (~0.02 peak) should be normalized and fall back to vad_filter=False
+    quiet_samples = (np.sin(np.linspace(0, 100, 8000)) * 0.02 * 32767).astype("<i2")
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(quiet_samples.tobytes())
+    quiet_wav = buf.getvalue()
+
+    res = await prov.transcribe(quiet_wav, language="en")
+    assert res.text == "Explain virtual memory."
+    assert len(calls) == 2
+    assert calls[0][0] is True and calls[0][1] == "en"
+    assert calls[0][2] > 0.35  # gain-normalized before transcribe
+    assert calls[1][0] is False and calls[1][1] == "en"
+
+    # Flat-zero silence does not amplify or trigger the vad_filter=False fallback
+    calls.clear()
+    silent_buf = io.BytesIO()
+    with wave.open(silent_buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(np.zeros(4000, dtype="<i2").tobytes())
+    silent_res = await prov.transcribe(silent_buf.getvalue(), language="en")
+    assert silent_res.text == ""
+    assert len(calls) == 1 and calls[0][0] is True and calls[0][2] == 0.0
+
+
 async def test_openai_compatible_stt_posts_multipart():
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"text": "hello cpu"}))

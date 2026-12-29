@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Callable
 import io
+import logging
 from pathlib import Path
 import threading
 from typing import Any
@@ -12,6 +13,13 @@ import numpy as np
 from app.providers.base import STTProvider, STTResult
 from app.providers.errors import ModelNotInstalledError, ProviderUnavailableError
 from app.providers.llm import _sanitize
+
+logger = logging.getLogger(__name__)
+
+_SILENCE_PEAK_THRESHOLD = 0.001
+_QUIET_PEAK_THRESHOLD = 0.35
+_TARGET_PEAK = 0.5
+_MAX_GAIN = 20.0
 
 STT_LANGUAGE_MODELS: dict[str, tuple[str, str]] = {
     "en": ("small.en", "Systran/faster-whisper-small.en"),
@@ -114,13 +122,66 @@ class FasterWhisperCPUProvider(STTProvider):
     ) -> STTResult:
         model_dir = resolve_stt_model_dir(language, self._cache_root)
         audio_16k, duration_s = decode_wav_to_16k_float32(audio_bytes)
-        model = await asyncio.to_thread(self._get_or_load_model, language, model_dir)
+        if audio_16k.size == 0:
+            return STTResult(text="", language=language, duration_s=duration_s)
 
-        def _run() -> str:
-            segments, _ = model.transcribe(audio_16k, vad_filter=True, beam_size=1)
+        peak = float(np.max(np.abs(audio_16k)))
+        rms = float(np.sqrt(np.mean(np.square(audio_16k))))
+        is_silent = peak < _SILENCE_PEAK_THRESHOLD
+        if is_silent:
+            logger.warning(
+                "STT clip is effectively silent (dur=%.2fs peak=%.6f rms=%.6f); check microphone input.",
+                duration_s,
+                peak,
+                rms,
+            )
+
+        audio_input = audio_16k
+        if not is_silent and peak < _QUIET_PEAK_THRESHOLD:
+            gain = min(_MAX_GAIN, _TARGET_PEAK / peak)
+            audio_input = np.clip(audio_16k * gain, -1.0, 1.0).astype(np.float32)
+
+        model = await asyncio.to_thread(self._get_or_load_model, language, model_dir)
+        lang_code = language.split("-")[0] or None
+
+        def _join(segments: Any) -> str:
             return " ".join(s.text.strip() for s in segments if s.text and s.text.strip()).strip()
 
+        def _run() -> str:
+            segments, _ = model.transcribe(
+                audio_input,
+                language=lang_code,
+                vad_filter=True,
+                vad_parameters={"threshold": 0.35, "min_silence_duration_ms": 500, "speech_pad_ms": 250},
+                beam_size=1,
+            )
+            text = _join(segments)
+            if not text and not is_silent:
+                logger.info(
+                    "STT vad_filter=True returned empty (dur=%.2fs peak=%.4f rms=%.4f); retrying with vad_filter=False",
+                    duration_s,
+                    peak,
+                    rms,
+                )
+                segments, _ = model.transcribe(
+                    audio_input,
+                    language=lang_code,
+                    vad_filter=False,
+                    condition_on_previous_text=False,
+                    beam_size=1,
+                )
+                text = _join(segments)
+            return text
+
         text = await asyncio.to_thread(_run)
+        if not text:
+            logger.warning(
+                "STT returned empty transcript after fallback (dur=%.2fs peak=%.4f rms=%.4f lang=%s)",
+                duration_s,
+                peak,
+                rms,
+                language,
+            )
         return STTResult(text=text, language=language, duration_s=duration_s)
 
 

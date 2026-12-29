@@ -426,9 +426,9 @@ async def build_objectives(
             resp = await llm_provider.complete(
                 LLMRequest(
                     messages=messages,
-                    max_tokens=2048,
+                    max_tokens=4096,
                     temperature=0.2,
-                    enable_thinking=True,
+                    enable_thinking=False,
                     response_format={"type": "json_object"},
                 )
             )
