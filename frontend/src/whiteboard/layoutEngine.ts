@@ -3,11 +3,11 @@ import type { BinaryFileData } from "@excalidraw/excalidraw/types";
 import type { Beat, WhiteboardAction } from "../types/dsl";
 import type { EquationRenderMode } from "../types/system";
 import type { BoardRenderPayload } from "./boardAdapter";
+import { sceneToElements } from "./excalidraw/sceneToElements";
 import {
-  sceneToElements,
   scrollIfOutsideViewport,
   shouldScrollToElements,
-} from "./excalidraw/sceneToElements";
+} from "./excalidraw/viewport";
 import { SceneLayoutEngine, type PlacedNode } from "./layout/engine";
 import {
   boxesOverlap,
@@ -125,10 +125,7 @@ export class WhiteboardLayoutEngine {
 
   getRenderPayload(): BoardRenderPayload {
     return {
-      opaque: {
-        elements: this.getElements(),
-        files: this.getFiles(),
-      },
+      opaque: this.core.getSceneGraph(),
     };
   }
 

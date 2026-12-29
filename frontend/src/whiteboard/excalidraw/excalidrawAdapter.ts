@@ -9,21 +9,38 @@ import type {
   BoardRenderPayload,
   RestoredBoard,
 } from "../boardAdapter";
-import { scrollIfOutsideViewport } from "../layoutEngine";
+import type { SceneGraph } from "../scene/types";
 import {
   restoreBoardFromExcalidraw,
   serializeBoardToExcalidraw,
 } from "../sceneSerializer";
+import { sceneToElements } from "./sceneToElements";
+import { scrollIfOutsideViewport } from "./viewport";
 
 interface ExcalidrawOpaquePayload {
   elements?: readonly ExcalidrawElement[];
   files?: BinaryFiles | readonly BinaryFileData[];
 }
 
+function isSceneGraph(value: unknown): value is SceneGraph {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    Array.isArray(candidate.items) &&
+    typeof candidate.highlights === "object" &&
+    candidate.highlights !== null
+  );
+}
+
 function extractOpaquePayload(payload: BoardRenderPayload): {
   elements: ExcalidrawElement[];
   files: BinaryFileData[];
 } {
+  if (isSceneGraph(payload.opaque)) {
+    return sceneToElements(payload.opaque);
+  }
   const opaque = (payload.opaque ?? {}) as ExcalidrawOpaquePayload;
   const elements = Array.isArray(opaque.elements)
     ? Array.from(opaque.elements)

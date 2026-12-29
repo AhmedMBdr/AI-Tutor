@@ -10,6 +10,7 @@ import { applyAddTable } from "./actions/addTable";
 import { applyAnnotate } from "./actions/annotate";
 import { applyConnect } from "./actions/connect";
 import { applyHighlight } from "./actions/highlight";
+import { BranchStack } from "./branchStack";
 import {
   advanceZoneCursor,
   createInitialZoneCursors,
@@ -52,14 +53,6 @@ export interface SceneApplyResult {
   warnings: string[];
 }
 
-interface InlineBranchSnapshot {
-  title: string;
-  scene: SceneGraph;
-  nodes: Map<string, PlacedNode>;
-  zoneCursors: ZoneCursors;
-  seq: number;
-}
-
 function getRawElementBounds(el: Record<string, unknown>): BoundingBox {
   const x = typeof el.x === "number" ? el.x : 0;
   const y = typeof el.y === "number" ? el.y : 0;
@@ -92,7 +85,7 @@ function getRawElementBounds(el: Record<string, unknown>): BoundingBox {
 export class SceneLayoutEngine {
   private readonly state: LayoutState;
   private archivedScenes: SceneGraph[] = [];
-  private branchStack: InlineBranchSnapshot[] = [];
+  private readonly branchStack = new BranchStack();
 
   constructor(options: SceneLayoutEngineOptions = {}) {
     this.state = {
@@ -126,7 +119,7 @@ export class SceneLayoutEngine {
   }
 
   getBranchTitles(): string[] {
-    return this.branchStack.map((b) => b.title);
+    return this.branchStack.getTitles();
   }
 
   reset(): void {
@@ -135,7 +128,7 @@ export class SceneLayoutEngine {
     this.state.zoneCursors = createInitialZoneCursors();
     this.state.seq = 0;
     this.archivedScenes = [];
-    this.branchStack = [];
+    this.branchStack.clear();
   }
 
   loadSnapshot(snapshot: {
@@ -312,9 +305,9 @@ export class SceneLayoutEngine {
       case "open_branch": {
         this.branchStack.push({
           title: action.title,
-          scene: structuredClone(this.state.scene),
-          nodes: structuredClone(this.state.nodes),
-          zoneCursors: structuredClone(this.state.zoneCursors),
+          scene: this.state.scene,
+          nodes: this.state.nodes,
+          zoneCursors: this.state.zoneCursors,
           seq: this.state.seq,
         });
         this.clearActiveCanvas();

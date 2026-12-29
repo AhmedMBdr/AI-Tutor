@@ -21,9 +21,21 @@ import type {
   BoardRenderPayload,
   RestoredBoard,
 } from "../../whiteboard/boardAdapter";
-import { WhiteboardLayoutEngine } from "../../whiteboard/layoutEngine";
+import {
+  WhiteboardLayoutEngine,
+  type SceneGraph,
+} from "../../whiteboard/layoutEngine";
 import { createBoardSync } from "./boardSync";
 import { createSessionRuntime } from "./runtime";
+
+function extractPayloadIds(payload: BoardRenderPayload): string[] {
+  const scene = payload.opaque as SceneGraph;
+  const baseIds = (scene.baseSnapshot?.elements ?? [])
+    .map((el) => (el as { id?: unknown })?.id)
+    .filter((id): id is string => typeof id === "string");
+  const itemIds = scene.items.map((item) => item.id);
+  return [...baseIds, ...itemIds];
+}
 
 function makeFakeBoardAdapter() {
   const rendered: Array<{ payload: BoardRenderPayload; newIds: readonly string[] }> = [];
@@ -95,8 +107,7 @@ describe("createBoardSync deferred restore & detached serialization", () => {
     expect(adapter.restore).toHaveBeenCalledWith(rawScene);
     expect(engine.getElements().some((el) => el.id === "tlb_base")).toBe(true);
     expect(rendered).toHaveLength(1);
-    const opaque = rendered[0]!.payload.opaque as { elements: Array<{ id: string }> };
-    expect(opaque.elements.some((el) => el.id === "tlb_base")).toBe(true);
+    expect(extractPayloadIds(rendered[0]!.payload)).toContain("tlb_base");
   });
 
   it("merges restored base elements with beats that landed in engine while detached", async () => {
@@ -129,8 +140,7 @@ describe("createBoardSync deferred restore & detached serialization", () => {
     expect(elementIds).toContain("tlb_base");
     expect(elementIds).toContain("vpn_live");
     expect(rendered).toHaveLength(1);
-    const opaque = rendered[0]!.payload.opaque as { elements: Array<{ id: string }> };
-    expect(opaque.elements.map((el) => el.id)).toEqual(
+    expect(extractPayloadIds(rendered[0]!.payload)).toEqual(
       expect.arrayContaining(["tlb_base", "vpn_live"]),
     );
   });
