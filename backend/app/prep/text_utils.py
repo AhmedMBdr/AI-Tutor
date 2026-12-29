@@ -4,11 +4,13 @@ import json
 import re
 from typing import Any
 
+from app.models.dsl_validation import _strip_trailing_commas, extract_json_object as _extract_balanced_json
 from app.prep.token_budget import estimate_tokens
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 _CODE_FENCE_RE = re.compile(r"\A```(?:json)?\s*\n?(.*?)\n?```\Z", re.IGNORECASE | re.DOTALL)
 _HEADING_SPLIT_RE = re.compile(r"(?m)(?=^#{1,6}\s+)")
+_INVALID_ESCAPE_RE = re.compile(r'\\(?!["\\/bfnrtu])')
 
 
 def strip_think_blocks(text: str) -> str:
@@ -27,12 +29,30 @@ def _extract_json_object(text: str) -> dict[str, Any]:
             return parsed
     except ValueError:
         pass
-    start, end = cleaned.find("{"), cleaned.rfind("}")
-    if start != -1 and end > start:
-        parsed = json.loads(cleaned[start : end + 1])
-        if isinstance(parsed, dict):
-            return parsed
-    raise ValueError("Response did not contain a valid JSON object")
+
+    candidate: str | None = None
+    try:
+        candidate = _extract_balanced_json(cleaned)
+    except ValueError:
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        if start != -1 and end > start:
+            candidate = cleaned[start : end + 1]
+
+    if candidate is None:
+        raise ValueError("Response did not contain a valid JSON object")
+
+    for attempt_text in (
+        candidate,
+        _INVALID_ESCAPE_RE.sub(r"\\\\", _strip_trailing_commas(candidate)),
+    ):
+        try:
+            parsed = json.loads(attempt_text, strict=False)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError as exc:
+            last_exc = exc
+
+    raise last_exc
 
 
 def _split_oversized_block(text: str, max_tokens: int) -> list[str]:

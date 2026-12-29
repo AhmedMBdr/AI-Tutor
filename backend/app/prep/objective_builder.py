@@ -148,12 +148,14 @@ async def _complete_structured(
     for attempt in range(2):
         attempt_messages = list(messages)
         if attempt == 1:
+            err_hint = f" Parse error: {last_err}." if last_err is not None else ""
             attempt_messages.append(
                 ChatMessage(
                     role="user",
                     content=(
-                        "Your previous reply was not valid JSON matching the required schema. "
-                        "Return ONLY a single valid JSON object matching every required field."
+                        f"Your previous reply was not valid JSON matching the required schema.{err_hint} "
+                        'Return ONLY a single valid JSON object matching every required field. '
+                        'Escape all internal double quotes as \\" and newlines as \\n, and do not use trailing commas.'
                     ),
                 )
             )

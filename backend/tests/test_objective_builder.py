@@ -335,3 +335,27 @@ async def test_openai_compatible_thinking_exhaustion_retries_with_higher_budget_
     exhausted = _ThinkingCloudProvider(fail_both=True)
     with pytest.raises(ProviderUnavailableError, match="thinking tokens exhausted"):
         await build_objectives("# CPU\nPerformance factors.", lecture_title="4.1", llm_provider=exhausted)
+
+
+def test_extract_json_object_repairs_common_llm_json_quirks():
+    from app.prep.text_utils import _extract_json_object
+
+    # 1. Trailing comma + raw newline inside string + unescaped LaTeX backslash
+    messy = '{\n  "title": "Greedy\\nChoice",\n  "eq": "a \\le b\nline2",\n  "items": ["x",],\n}'
+    parsed = _extract_json_object(messy)
+    assert parsed["items"] == ["x"]
+    assert "\\le" in parsed["eq"] and "line2" in parsed["eq"]
+
+    # 2. Balanced JSON object followed by trailing prose containing braces
+    with_trailing = 'Here it is:\n{"ok": true, "n": 1}\nNote: set {a, b} is greedy.'
+    assert _extract_json_object(with_trailing) == {"ok": True, "n": 1}
+
+
+async def test_retry_prompt_includes_previous_json_parse_error():
+    bad_llm = _RecordingLLM(['{"objectives": [1, 2 "oops"]}', "still not json"])
+    with pytest.raises(ProviderUnavailableError, match="valid outline JSON"):
+        await build_objectives("# Greedy\nBody.", lecture_title="Lab 9", llm_provider=bad_llm)
+    assert len(bad_llm.calls) == 2
+    retry_msg = bad_llm.calls[1].messages[-1].content
+    assert "Expecting ',' delimiter" in retry_msg
+    assert 'escape' in retry_msg.lower()
