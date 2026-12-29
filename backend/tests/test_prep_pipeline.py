@@ -238,13 +238,17 @@ async def test_ground_diagrams_json_and_prose_and_injection(tmp_path: Path):
     )
     diags, warnings = await ground_diagrams(
         [
-            ExtractedDiagram(diagram_id="fig-001", filename="fig-001.png", page_number=1),
+            ExtractedDiagram(diagram_id="fig-001", filename="fig-001.png", page_number=1, caption="Page walk"),
             ExtractedDiagram(diagram_id="fig-002", filename="fig-002.png", page_number=2),
         ],
         assets,
         vision,
     )
     assert warnings == []
+    assert "Copy every visible label exactly as written." in vision.calls[0].prompt
+    assert "[unreadable]" in vision.calls[0].prompt
+    assert "Page: 1." in vision.calls[0].prompt
+    assert "Caption: Page walk." in vision.calls[0].prompt
     assert diags[0].status == "grounded"
     assert diags[0].summary == "Two-level page table"
     assert diags[0].components == ["CR3", "PD", "PT"]

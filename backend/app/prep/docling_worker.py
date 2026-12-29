@@ -64,6 +64,19 @@ def build_pdf_pipeline_options(
     return opts, engine_name
 
 
+def insert_page_markers(
+    markdown: str,
+    placeholder: str = "<!-- page-break -->",
+) -> str:
+    if not markdown.strip():
+        return markdown
+    parts = markdown.split(placeholder)
+    out = [f"[page 1]\n{parts[0]}"]
+    for idx, part in enumerate(parts[1:], start=2):
+        out.append(f"\n[page {idx}]\n{part}")
+    return "".join(out)
+
+
 def replace_image_placeholders(
     markdown: str,
     diagram_ids: list[str],
@@ -154,9 +167,11 @@ def run_worker(
     raw_md = doc.export_to_markdown(
         image_mode=ImageRefMode.PLACEHOLDER,
         image_placeholder="<!-- image -->",
+        page_break_placeholder="<!-- page-break -->",
     )
     norm_md = unicodedata.normalize("NFKC", raw_md)
-    final_md = replace_image_placeholders(norm_md, [d.diagram_id for d in diagrams])
+    paged_md = insert_page_markers(norm_md)
+    final_md = replace_image_placeholders(paged_md, [d.diagram_id for d in diagrams])
 
     pages = getattr(doc, "pages", None)
     page_count = len(pages) if pages else (1 if final_md.strip() else 0)

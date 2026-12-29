@@ -27,6 +27,7 @@ from app.prep.text_utils import (
     _extract_json_object,
     strip_think_blocks,
 )
+from app.prompts import render_prompt
 from app.providers.base import VisionProvider, VisionRequest
 from app.providers.errors import VisionUnavailableError
 from app.providers.registry import ProviderRegistry
@@ -125,13 +126,10 @@ async def ground_diagrams(
 
         caption_hint = f" Caption: {diag.caption}." if diag.caption else ""
         page_hint = f" Page: {diag.page_number}." if diag.page_number is not None else ""
-        prompt = (
-            "Describe this CS lecture diagram accurately for a blind-to-images tutor."
-            f"{page_hint}{caption_hint} "
-            'Return JSON with keys: "summary" (1-2 concise sentences), '
-            '"components" (list of key nodes/blocks), '
-            '"relationships" (list of arrows/dataflow like "A -> B"), '
-            'and "labels" (important text/math labels).'
+        prompt = render_prompt(
+            "vision_diagram",
+            page_hint=page_hint,
+            caption_hint=caption_hint,
         )
 
         try:

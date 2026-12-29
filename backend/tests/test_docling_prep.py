@@ -8,7 +8,11 @@ import pytest
 from docling.datamodel.accelerator_options import AcceleratorDevice
 from docling.datamodel.pipeline_options import OcrMode, RapidOcrOptions, TesseractCliOcrOptions
 
-from app.prep.docling_worker import build_pdf_pipeline_options, replace_image_placeholders
+from app.prep.docling_worker import (
+    build_pdf_pipeline_options,
+    insert_page_markers,
+    replace_image_placeholders,
+)
 from app.prep.models import ExtractedDiagram, ExtractionResult
 from app.prep.runner import ExtractionError, build_docling_env, extract_document
 
@@ -51,6 +55,14 @@ def test_docling_worker_options_and_subprocess_env_isolation(tmp_path: Path):
     assert "<!-- DIAGRAM:fig-001 -->" in md_extra
     assert "## Extracted Figures" in md_extra
     assert "<!-- DIAGRAM:fig-002 -->" in md_extra
+
+
+def test_insert_page_markers():
+    assert insert_page_markers("a<!-- page-break -->b<!-- page-break -->c", "<!-- page-break -->") == (
+        "[page 1]\na\n[page 2]\nb\n[page 3]\nc"
+    )
+    assert insert_page_markers("", "<!-- page-break -->") == ""
+    assert insert_page_markers("   \n", "<!-- page-break -->") == "   \n"
 
 
 async def test_markdown_upload_bypasses_docling_subprocess(tmp_path: Path):
