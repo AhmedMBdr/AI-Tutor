@@ -1,8 +1,8 @@
-from app.prep.lesson_builder import (
-    PrepJobManager,
+from app.prep.diagram_grounder import (
     ground_diagrams,
     inject_diagram_descriptions,
 )
+from app.prep.jobs import PrepJobManager
 from app.prep.models import (
     ExtractedDiagram,
     ExtractionResult,
