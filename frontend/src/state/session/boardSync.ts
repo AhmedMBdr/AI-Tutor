@@ -50,7 +50,16 @@ export function createBoardSync(
       rt.pendingRestoreScene = rawScene;
       return;
     }
-    const restored = rt.board.restore(rawScene);
+    let restored: ReturnType<BoardAdapter["restore"]>;
+    try {
+      restored = rt.board.restore(rawScene);
+    } catch (err) {
+      if (!preserveCurrentEngine) {
+        throw err;
+      }
+      set({ lastError: err instanceof Error ? err.message : String(err) });
+      restored = null;
+    }
     const currentElements = preserveCurrentEngine ? engine.getElements() : [];
     const currentFiles = preserveCurrentEngine ? engine.getFiles() : {};
     if (!restored) {

@@ -187,4 +187,41 @@ describe("createBoardSync deferred restore & detached serialization", () => {
     expect(adapter.restore).not.toHaveBeenCalled();
     expect(engine.getElements()).toHaveLength(0);
   });
+
+  it("catches restore errors during deferred attachBoard, sets lastError, and still renders detached engine elements", async () => {
+    const rt = createSessionRuntime();
+    const engine = new WhiteboardLayoutEngine();
+    const set = vi.fn();
+    const sync = createBoardSync(
+      { set, rt, engine },
+      { pushTrackItem: vi.fn() },
+    );
+
+    sync.restoreSavedBoard({ corrupted: true });
+
+    const res = await engine.applyActions([
+      {
+        type: "add_node",
+        id: "live_node_after_corrupt",
+        kind: "box",
+        label: "Detached Beat Node",
+        zone: "left",
+      },
+    ]);
+    sync.syncEngineToBoard(res.newElements.map((el) => el.id));
+
+    const { adapter, rendered } = makeFakeBoardAdapter();
+    vi.mocked(adapter.restore).mockImplementation(() => {
+      throw new Error("Corrupted .excalidraw handoff scene");
+    });
+
+    expect(() => sync.attachBoard(adapter)).not.toThrow();
+    expect(set).toHaveBeenCalledWith({
+      lastError: "Corrupted .excalidraw handoff scene",
+    });
+    expect(rendered).toHaveLength(1);
+    expect(extractPayloadIds(rendered[0]!.payload)).toContain(
+      "live_node_after_corrupt",
+    );
+  });
 });

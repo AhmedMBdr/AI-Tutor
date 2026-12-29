@@ -314,9 +314,19 @@ describe("WhiteboardLayoutEngine golden fixtures", () => {
       },
     } as unknown as ExcalidrawElement;
 
+    const restoredFile: BinaryFileData = {
+      id: "restored_file_1" as BinaryFileData["id"],
+      mimeType: "image/svg+xml",
+      dataURL:
+        "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" as BinaryFileData["dataURL"],
+      created: 1_700_000_000_000,
+    };
+
     engine.loadSnapshot({
       elements: [freehandEl, restoredBox],
-      files: {},
+      files: {
+        [restoredFile.id]: restoredFile,
+      },
     });
 
     const applyRes = await engine.applyActions([
@@ -361,14 +371,66 @@ describe("WhiteboardLayoutEngine golden fixtures", () => {
     );
 
     expect(fakeApi.updateScene).toHaveBeenCalledTimes(1);
+    expect(fakeApi.addFiles).toHaveBeenCalledTimes(1);
+    expect(fakeApi.addFiles).toHaveBeenCalledWith([restoredFile]);
+    expect(fakeFiles[restoredFile.id]).toEqual(restoredFile);
+
     const renderedIds = renderedElements.map((el) => el.id);
     expect(renderedIds).toContain("student_freedraw_1");
     expect(renderedIds).toContain("restored_box");
     expect(renderedIds).toContain("new_after_restore");
+    expect(renderedIds.indexOf("student_freedraw_1")).toBeLessThan(
+      renderedIds.indexOf("new_after_restore"),
+    );
+    expect(renderedIds.indexOf("restored_box")).toBeLessThan(
+      renderedIds.indexOf("new_after_restore"),
+    );
 
     const renderedFreehand = renderedElements.find(
       (el) => el.id === "student_freedraw_1",
     );
     expect(renderedFreehand?.type).toBe("freedraw");
+
+    // Verify baseSnapshot elements and files survive an open_branch -> close_branch cycle.
+    const openRes = await engine.applyActions([
+      { type: "open_branch", title: "Side Detour" },
+      {
+        type: "add_node",
+        id: "branch_only_node",
+        kind: "box",
+        label: "Branch Only",
+        zone: "center",
+      },
+    ]);
+    adapter.render(
+      engine.getRenderPayload(),
+      openRes.newElements.map((el) => el.id),
+    );
+    expect(renderedElements.map((el) => el.id)).toContain("branch_only_node");
+    expect(renderedElements.map((el) => el.id)).not.toContain(
+      "student_freedraw_1",
+    );
+
+    delete fakeFiles[restoredFile.id];
+    const closeRes = await engine.applyActions([{ type: "close_branch" }]);
+    adapter.render(
+      engine.getRenderPayload(),
+      closeRes.newElements.map((el) => el.id),
+    );
+
+    const postBranchIds = renderedElements.map((el) => el.id);
+    expect(postBranchIds).toContain("student_freedraw_1");
+    expect(postBranchIds).toContain("restored_box");
+    expect(postBranchIds).toContain("new_after_restore");
+    expect(postBranchIds).not.toContain("branch_only_node");
+    expect(postBranchIds.indexOf("student_freedraw_1")).toBeLessThan(
+      postBranchIds.indexOf("new_after_restore"),
+    );
+    expect(postBranchIds.indexOf("restored_box")).toBeLessThan(
+      postBranchIds.indexOf("new_after_restore"),
+    );
+    expect(fakeFiles[restoredFile.id]).toEqual(restoredFile);
+    expect(fakeApi.addFiles).toHaveBeenCalledTimes(2);
+    expect(fakeApi.addFiles).toHaveBeenLastCalledWith([restoredFile]);
   });
 });
