@@ -25,16 +25,18 @@ API_ALIGNMENT_CANDIDATE_CAP: int = 60
 MAX_EXAM_ITEMS_PER_OBJECTIVE: int = 3
 
 _ALIGN_MAX_TOKENS, _STYLE_QUIZ_MAX_TOKENS = 1000, 900
-_LOCAL_DIGEST_CAP, _API_DIGEST_CAP, _CANDIDATE_BLOCK_CAP = 1600, 2800, 2400
+_LOCAL_DIGEST_CAP, _API_DIGEST_CAP = 1600, 2800
+_LOCAL_CANDIDATE_BLOCK_CAP, _API_CANDIDATE_BLOCK_CAP = 2400, 9000
 
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]+")
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ANSWER_LEAK_PATTERNS = (
-    re.compile(r"(?i)\(\s*(?:correct\s+)?(?:answer|key)\s*[:=\-]?\s*(?:option\s+|choice\s+)?[A-E]\s*\)"),
-    re.compile(r"(?i)\b(?:the\s+)?(?:correct\s+)?answer\s*(?:is|[:=\-])\s*(?:option\s+|choice\s+)?[A-E]\b\.?"),
-    re.compile(r"(?i)\b(?:option|choice)\s+[A-E]\s+is\s+(?:the\s+)?(?:correct|right|answer)\b[^.;]*[.;]?"),
-    re.compile(r"(?i)\banswer\s*key\s*[:=\-]?\s*[A-E]\b\.?"),
+    re.compile(r"\(\s*(?i:(?:correct\s+)?(?:answer|key)\s*[:=\-]?\s*(?:option\s+|choice\s+)?)[A-E]\s*\)"),
+    re.compile(r"\b(?i:(?:the\s+)?(?:correct\s+)?answer\s*(?:(?:[:=\-]\s*(?:option\s+|choice\s+)?)|(?:is\s+(?:option\s+|choice\s+))))[A-E]\b\.?"),
+    re.compile(r"\b(?i:(?:the\s+)?(?:correct\s+)?answer\s+is\s+)[A-E](?=$|[.,;:)!?])\.?"),
+    re.compile(r"\b(?i:(?:option|choice)\s+)[A-E](?i:\s+is\s+(?:the\s+)?(?:correct|right|answer)\b)[^.;]*[.;]?"),
+    re.compile(r"\b(?i:answer\s*key\s*[:=\-]?\s*)[A-E]\b\.?"),
 )
 _STOPWORDS = _PARSER_STOPWORDS | frozenset({"introduction", "overview", "review", "summary"})
 
@@ -188,7 +190,8 @@ async def align_exam_to_lecture(
     user_prompt = (
         f"LECTURE: {lecture_title}\n\n"
         f"{trim_to_tokens(digest_text, _LOCAL_DIGEST_CAP if is_local else _API_DIGEST_CAP)}\n\n"
-        f"CANDIDATE EXAM QUESTIONS:\n{trim_to_tokens(cand_block, _CANDIDATE_BLOCK_CAP)}"
+        f"CANDIDATE EXAM QUESTIONS:\n"
+        f"{trim_to_tokens(cand_block, _LOCAL_CANDIDATE_BLOCK_CAP if is_local else _API_CANDIDATE_BLOCK_CAP)}"
     )
     try:
         raw = await complete_structured(

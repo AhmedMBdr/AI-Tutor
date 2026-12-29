@@ -590,7 +590,9 @@ def test_patch_objectives_exam_focus_preserves_prose_and_token_cap() -> None:
                 target_objective_number=1,
                 target_topic="POSIX API vs system calls",
                 teaching_emphasis=(
-                    "Stress that POSIX APIs wrap kernel system calls. Correct answer is B. "
+                    "The answer is a system call, not a library function. "
+                    "Answer: B. Option B is correct; stress that POSIX APIs wrap kernel system calls. "
+                    "Correct answer is B. "
                     + " ".join(f"Extra exam emphasis detail {i} on syscall traps." for i in range(45))
                 ),
                 distractor_trap=(
@@ -645,6 +647,7 @@ def test_patch_objectives_exam_focus_preserves_prose_and_token_cap() -> None:
     assert "correct answer is b" not in joined_focus.lower()
     assert "answer: b" not in joined_focus.lower()
     assert "option b is correct" not in joined_focus.lower()
+    assert "The answer is a system call, not a library function." in joined_focus
 
 
 @pytest.mark.asyncio
@@ -774,3 +777,37 @@ def _assert_strict_object_schema(schema: dict[str, Any]) -> None:
             assert props == req, f"Missing required keys: {props - req}"
             for prop_schema in node.get("properties", {}).values():
                 assert "default" not in prop_schema
+
+
+@pytest.mark.asyncio
+async def test_api_provider_includes_all_60_candidates_without_truncating_block() -> None:
+    exam = _make_os_mock_exam()
+    # Give every question a realistic ~55-token stem so 60 candidates exceed 2,400 tokens.
+    verbose_questions = [
+        q.model_copy(
+            update={
+                "stem": (
+                    f"{q.stem} Consider how user programs, kernel subsystems, hardware interrupts, "
+                    "virtual memory tables, scheduler queues, and protection rings interact under "
+                    f"realistic multiprogramming workloads in scenario {q.number}."
+                )
+            }
+        )
+        for q in exam.questions
+    ]
+    verbose_exam = exam.model_copy(update={"questions": verbose_questions})
+
+    llm = FakeLLM(
+        [json.dumps({"matched_questions": [], "lecture_focus_notes": []})],
+        provider_id="remote_openai",
+    )
+    await align_exam_to_lecture(
+        verbose_exam,
+        lecture_title="Chapter 2: Operating-System Structures",
+        chunks=_ch2_lecture_chunks(),
+        llm_provider=llm,
+    )
+    assert len(llm.requests) == 1
+    user_msg = llm.requests[0].messages[1].content
+    missing = [q.question_id for q in verbose_questions if f"[{q.question_id}]" not in user_msg]
+    assert missing == [], f"API candidate block truncated {len(missing)} questions: {missing[:5]}"
