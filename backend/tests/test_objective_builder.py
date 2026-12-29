@@ -282,3 +282,56 @@ async def test_openai_compatible_400_falls_back_from_json_schema():
     with pytest.raises(ProviderUnavailableError, match="400"):
         await build_objectives("# Hashing\nMod buckets.", lecture_title="Hash", llm_provider=local_no_fallback)
     assert len(local_no_fallback.calls) == 1
+
+
+async def test_openai_compatible_thinking_exhaustion_retries_with_higher_budget_and_fallback():
+    outline_json = json.dumps(
+        {
+            "objectives": [
+                {
+                    "title": "CPU Performance",
+                    "goal": "Relate instructions, CPI, and clock cycle time.",
+                    "parts": [1],
+                    "prerequisites": [],
+                }
+            ]
+        }
+    )
+    obj_json = json.dumps(_raw_objective_payload("CPU Performance"))
+
+    class _ThinkingCloudProvider(LLMProvider):
+        def __init__(self, *, fail_both: bool = False):
+            self._fail_both = fail_both
+            self.calls: list[LLMRequest] = []
+
+        @property
+        def provider_id(self) -> str:
+            return "openai_compatible"
+
+        async def complete(self, request: LLMRequest, cancel_event=None) -> LLMResponse:
+            self.calls.append(request)
+            if "lesson outline" in request.messages[0].content:
+                return LLMResponse(text=outline_json, completion_tokens=200, model="qwen-cloud")
+            if self._fail_both or len(self.calls) == 2:
+                return LLMResponse(
+                    text="",
+                    completion_tokens=request.max_tokens,
+                    had_think_leak=True,
+                    model="qwen-cloud",
+                )
+            return LLMResponse(text=obj_json, completion_tokens=900, model="qwen-cloud")
+
+        async def stream(self, request: LLMRequest, cancel_event=None):
+            yield  # pragma: no cover
+
+    recovering = _ThinkingCloudProvider(fail_both=False)
+    objs = await build_objectives("# CPU\nPerformance factors.", lecture_title="4.1", llm_provider=recovering)
+    assert len(objs) == 1
+    assert recovering.calls[0].max_tokens >= 4096
+    assert recovering.calls[1].max_tokens >= 4096
+    assert recovering.calls[2].max_tokens > recovering.calls[1].max_tokens
+    assert recovering.calls[2].response_format == {"type": "json_object"}
+
+    exhausted = _ThinkingCloudProvider(fail_both=True)
+    with pytest.raises(ProviderUnavailableError, match="thinking tokens exhausted"):
+        await build_objectives("# CPU\nPerformance factors.", lecture_title="4.1", llm_provider=exhausted)

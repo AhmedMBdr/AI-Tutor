@@ -21,6 +21,8 @@ PREP_ENABLE_THINKING: bool = False
 MAX_EXPAND_MATERIAL_TOKENS: int = 2600
 OUTLINE_MAX_TOKENS: int = 800
 OBJECTIVE_MAX_TOKENS: int = 1600
+REMOTE_PREP_MIN_MAX_TOKENS: int = 4096
+REMOTE_PREP_RETRY_MAX_TOKENS: int = 8192
 
 _HEADING_LINE_RE = re.compile(r"^#{1,6}\s+")
 _BOLD_TERM_RE = re.compile(r"\*\*[^*]+\*\*")
@@ -135,11 +137,13 @@ async def _complete_structured(
     pass_name: str,
 ) -> _T:
     schema_fmt = json_schema_format(schema_name, model_cls.model_json_schema())
+    is_remote = llm_provider.provider_id != "local_llama"
     formats: list[dict[str, Any] | None] = [schema_fmt]
-    if llm_provider.provider_id != "local_llama":
+    if is_remote:
         formats.extend([{"type": "json_object"}, None])
 
     fmt_index = 0
+    effective_max_tokens = max(max_tokens, REMOTE_PREP_MIN_MAX_TOKENS) if is_remote else max_tokens
     last_err: Exception | None = None
     for attempt in range(2):
         attempt_messages = list(messages)
@@ -157,7 +161,7 @@ async def _complete_structured(
         while True:
             req = LLMRequest(
                 messages=attempt_messages,
-                max_tokens=max_tokens,
+                max_tokens=effective_max_tokens,
                 temperature=0.2,
                 enable_thinking=PREP_ENABLE_THINKING,
                 response_format=formats[fmt_index],
@@ -167,7 +171,7 @@ async def _complete_structured(
                 break
             except ProviderUnavailableError as exc:
                 can_fallback = (
-                    llm_provider.provider_id != "local_llama"
+                    is_remote
                     and "400" in str(exc)
                     and fmt_index + 1 < len(formats)
                 )
@@ -176,8 +180,20 @@ async def _complete_structured(
                     continue
                 raise
 
+        if not resp.text.strip():
+            last_err = ValueError(
+                f"Response content was empty (thinking tokens exhausted max_tokens={effective_max_tokens})"
+                if resp.had_think_leak
+                else "Response did not contain a valid JSON object"
+            )
+            if is_remote:
+                effective_max_tokens = max(effective_max_tokens, REMOTE_PREP_RETRY_MAX_TOKENS)
+                if fmt_index + 1 < len(formats):
+                    fmt_index += 1
+            continue
+
         try:
-            data = _extract_json_object(strip_think_blocks(resp.text))
+            data = _extract_json_object(resp.text)
             return model_cls.model_validate(data)
         except (ValueError, ValidationError) as exc:
             last_err = exc
