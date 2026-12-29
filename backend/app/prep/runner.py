@@ -37,6 +37,83 @@ def build_docling_env(
     return env
 
 
+async def _run_popen_fallback(
+    cmd: list[str],
+    *,
+    cwd: str,
+    env: dict[str, str],
+    creationflags: int,
+    timeout_s: float,
+) -> tuple[int, bytes]:
+    popen = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        env=env,
+        creationflags=creationflags,
+    )
+    try:
+        _stdout, stderr = await asyncio.wait_for(asyncio.to_thread(popen.communicate), timeout=timeout_s)
+    except TimeoutError as exc:
+        if popen.poll() is None:
+            popen.kill()
+            await asyncio.to_thread(popen.wait)
+        raise ExtractionError(f"Docling worker timed out after {timeout_s}s") from exc
+    except BaseException:
+        if popen.poll() is None:
+            popen.kill()
+            popen.wait(timeout=5)
+        raise
+    return popen.returncode, stderr or b""
+
+
+async def _run_worker_subprocess(
+    cmd: list[str],
+    *,
+    cwd: str,
+    env: dict[str, str],
+    creationflags: int,
+    timeout_s: float,
+) -> tuple[int, bytes]:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=cwd,
+            env=env,
+            creationflags=creationflags,
+        )
+    except NotImplementedError:
+        # Windows SelectorEventLoop (e.g. uvicorn --reload) does not support asyncio subprocess pipes.
+        return await _run_popen_fallback(
+            cmd,
+            cwd=cwd,
+            env=env,
+            creationflags=creationflags,
+            timeout_s=timeout_s,
+        )
+
+    try:
+        _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+    except TimeoutError as exc:
+        if proc.returncode is None:
+            proc.kill()
+            wait_fn = getattr(proc, "wait", None)
+            if callable(wait_fn):
+                await wait_fn()
+        raise ExtractionError(f"Docling worker timed out after {timeout_s}s") from exc
+    except BaseException:
+        if proc.returncode is None:
+            proc.kill()
+            wait_fn = getattr(proc, "wait", None)
+            if callable(wait_fn):
+                await wait_fn()
+        raise
+    return int(proc.returncode or 0), stderr or b""
+
+
 async def extract_document(
     input_path: Path,
     assets_dir: Path,
@@ -87,35 +164,17 @@ async def extract_document(
     ]
 
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        returncode, stderr = await _run_worker_subprocess(
+            cmd,
             cwd=str(backend_root),
             env=env,
             creationflags=creationflags,
+            timeout_s=timeout_s,
         )
-        try:
-            _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        except TimeoutError as exc:
-            if proc.returncode is None:
-                proc.kill()
-                wait_fn = getattr(proc, "wait", None)
-                if callable(wait_fn):
-                    await wait_fn()
-            raise ExtractionError(f"Docling worker timed out after {timeout_s}s") from exc
-        except BaseException:
-            if proc.returncode is None:
-                proc.kill()
-                wait_fn = getattr(proc, "wait", None)
-                if callable(wait_fn):
-                    await wait_fn()
-            raise
-
-        if proc.returncode != 0:
-            err_tail = (stderr or b"").decode("utf-8", errors="replace").strip()[-600:]
+        if returncode != 0:
+            err_tail = stderr.decode("utf-8", errors="replace").strip()[-600:]
             raise ExtractionError(
-                f"Docling worker failed (exit {proc.returncode}): {err_tail}"
+                f"Docling worker failed (exit {returncode}): {err_tail}"
             )
 
         if not output_json.is_file():

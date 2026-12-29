@@ -217,6 +217,58 @@ async def test_extract_document_kills_subprocess_on_cancellation(tmp_path: Path,
     assert state["out_path"] is not None and not state["out_path"].exists()
 
 
+async def test_extract_document_falls_back_to_popen_on_selector_loop_not_implemented(
+    tmp_path: Path, monkeypatch
+):
+    pdf = tmp_path / "windows_reload.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    assets = tmp_path / "assets"
+
+    async def raise_not_impl(*cmd, **kwargs):
+        raise NotImplementedError("SelectorEventLoop does not support subprocesses on Windows")
+
+    captured: dict[str, object] = {}
+
+    class FakePopen:
+        def __init__(self, cmd, **kwargs):
+            captured["cmd"] = list(cmd)
+            captured["env"] = kwargs["env"]
+            out_idx = captured["cmd"].index("--output-json") + 1
+            out_path = Path(captured["cmd"][out_idx])
+            captured["out_path"] = out_path
+            payload = ExtractionResult(
+                markdown="# Fallback PDF\n[page 1]\nWorked under SelectorEventLoop.",
+                diagrams=[],
+                page_count=1,
+                ocr_engine_used="rapidocr_en",
+                worker_pid=42424,
+                peak_rss_mb=200.0,
+            )
+            out_path.write_text(payload.model_dump_json(), encoding="utf-8")
+            self.returncode = 0
+
+        def communicate(self):
+            return (b"", b"")
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", raise_not_impl)
+    monkeypatch.setattr("subprocess.Popen", FakePopen)
+
+    res = await extract_document(pdf, assets, ocr_mode="standard", cache_dir=tmp_path / "cache")
+    assert res.worker_pid == 42424
+    assert "Fallback PDF" in res.markdown
+    assert captured["env"]["CUDA_VISIBLE_DEVICES"] == ""
+    assert not Path(captured["out_path"]).exists()
+
+
 @pytest.mark.live
 async def test_live_docling_extracts_real_lecture_pdf_and_releases_worker(tmp_path: Path):
     sample_pdf = Path(r"D:\projects\local-ai-tutor\docs\lecs-test\Lab 9 - Greedy Algorithms.pdf")
