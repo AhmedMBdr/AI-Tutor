@@ -86,6 +86,9 @@ function makeFakeApi(overrides: Partial<ExcalidrawImperativeAPI> = {}) {
     zoom: { value: 1 },
   }));
   const getFiles = vi.fn(() => files);
+  const setActiveTool = vi.fn((tool: { type: string }) => {
+    calls.push(`setActiveTool:${tool.type}`);
+  });
 
   const api = {
     addFiles,
@@ -94,6 +97,7 @@ function makeFakeApi(overrides: Partial<ExcalidrawImperativeAPI> = {}) {
     getSceneElements,
     getAppState,
     getFiles,
+    setActiveTool,
     ...overrides,
   } as unknown as ExcalidrawImperativeAPI;
 
@@ -106,6 +110,7 @@ function makeFakeApi(overrides: Partial<ExcalidrawImperativeAPI> = {}) {
     getSceneElements,
     getAppState,
     getFiles,
+    setActiveTool,
     setElements(next: ExcalidrawElement[]) {
       elements = next;
     },
@@ -273,5 +278,209 @@ describe("createExcalidrawAdapter", () => {
     });
 
     expect(adapter.restore(null)).toBeNull();
+  });
+
+  it("test_set_drawing_mode_activates_freedraw_and_restores_selection", () => {
+    const mock = makeFakeApi();
+    const adapter = createExcalidrawAdapter(mock.api);
+
+    adapter.setDrawingMode(true);
+    expect(mock.setActiveTool).toHaveBeenCalledWith({ type: "freedraw" });
+    expect(mock.updateScene).toHaveBeenCalledWith({
+      appState: { viewModeEnabled: false },
+    });
+
+    mock.setActiveTool.mockClear();
+    mock.updateScene.mockClear();
+
+    adapter.setDrawingMode(false);
+    expect(mock.setActiveTool).toHaveBeenCalledWith({ type: "selection" });
+    expect(mock.updateScene).not.toHaveBeenCalled();
+  });
+
+  it("test_get_student_elements_excludes_tutor_semantic_nodes_and_merges_bound_text", () => {
+    const mock = makeFakeApi();
+    const tutorNode = makeElement({
+      id: "tutor_pt",
+      x: 10,
+      y: 10,
+      customData: { semanticId: "tutor_pt", label: "Page Table", kind: "box" },
+    });
+    const studentRect = makeElement({
+      id: "student_rect_1",
+      type: "rectangle",
+      x: 100,
+      y: 120,
+      width: 140,
+      height: 60,
+    });
+    const boundText = makeElement({
+      id: "student_text_1",
+      type: "text",
+      x: 110,
+      y: 135,
+      width: 80,
+      height: 24,
+      containerId: "student_rect_1",
+      text: "Page 4",
+    } as Partial<ExcalidrawElement> & { id: string });
+    const studentStroke = makeElement({
+      id: "student_draw_1",
+      type: "freedraw",
+      x: 20,
+      y: 30,
+      width: 80,
+      height: 40,
+    });
+    const deletedNode = makeElement({
+      id: "deleted_student_1",
+      isDeleted: true,
+    });
+    mock.setElements([
+      tutorNode,
+      studentRect,
+      boundText,
+      studentStroke,
+      deletedNode,
+    ]);
+
+    const adapter = createExcalidrawAdapter(mock.api);
+    const studentEls = adapter.getStudentElements();
+
+    expect(studentEls).toEqual([
+      {
+        id: "student_rect_1",
+        type: "rectangle",
+        text: "Page 4",
+        x: 100,
+        y: 120,
+        width: 140,
+        height: 60,
+      },
+      {
+        id: "student_draw_1",
+        type: "freedraw",
+        text: "",
+        x: 20,
+        y: 30,
+        width: 80,
+        height: 40,
+      },
+    ]);
+  });
+
+  it("test_get_student_elements_includes_standalone_student_text_and_ignores_tutor_bound_text", () => {
+    const mock = makeFakeApi();
+    const tutorNode = makeElement({
+      id: "tutor_box",
+      customData: { semanticId: "tutor_box", label: "CPU", kind: "box" },
+    });
+    const tutorBoundText = makeElement({
+      id: "tutor_bound_txt",
+      type: "text",
+      containerId: "tutor_box",
+      text: "CPU",
+    } as Partial<ExcalidrawElement> & { id: string });
+    const standaloneText = makeElement({
+      id: "student_label",
+      type: "text",
+      x: 300,
+      y: 220,
+      width: 90,
+      height: 24,
+      containerId: null,
+      text: "TLB Hit",
+    } as Partial<ExcalidrawElement> & { id: string });
+    mock.setElements([tutorNode, tutorBoundText, standaloneText]);
+
+    const adapter = createExcalidrawAdapter(mock.api);
+    expect(adapter.getStudentElements()).toEqual([
+      {
+        id: "student_label",
+        type: "text",
+        text: "TLB Hit",
+        x: 300,
+        y: 220,
+        width: 90,
+        height: 24,
+      },
+    ]);
+  });
+
+  it("test_export_image_caps_dimensions_to_1024_and_returns_null_when_empty", async () => {
+    const mock = makeFakeApi();
+    const fakeExportToBlob = vi.fn(
+      async () => new Blob(["png-bytes"], { type: "image/png" }),
+    );
+    const drawImage = vi.fn();
+    const closeBitmap = vi.fn();
+    const decodeImage = vi.fn(async () => ({
+      source: { tag: "fake-bitmap" } as unknown as CanvasImageSource,
+      width: 2048,
+      height: 1024,
+      close: closeBitmap,
+    }));
+    const createCanvas = vi.fn((width: number, height: number) => ({
+      width,
+      height,
+      getContext: () => ({ drawImage }),
+      toDataURL: () => "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+    }));
+
+    const adapter = createExcalidrawAdapter(mock.api, {
+      imageExport: {
+        exportToBlob: fakeExportToBlob,
+        decodeImage,
+        createCanvas,
+      },
+    });
+
+    // Empty scene -> null
+    expect(await adapter.exportImage()).toBeNull();
+    expect(fakeExportToBlob).not.toHaveBeenCalled();
+
+    // Only deleted elements -> null
+    mock.setElements([makeElement({ id: "gone", isDeleted: true })]);
+    expect(await adapter.exportImage()).toBeNull();
+    expect(fakeExportToBlob).not.toHaveBeenCalled();
+
+    // Active element -> exports & scales 2048x1024 down to 1024x512, stripping data-URI prefix
+    const active = makeElement({ id: "student_box" });
+    mock.setElements([active]);
+
+    const exported = await adapter.exportImage();
+    expect(fakeExportToBlob).toHaveBeenCalledTimes(1);
+    expect(createCanvas).toHaveBeenCalledWith(1024, 512);
+    expect(drawImage).toHaveBeenCalledWith(
+      expect.anything(),
+      0,
+      0,
+      1024,
+      512,
+    );
+    expect(closeBitmap).toHaveBeenCalledTimes(1);
+    expect(exported).toEqual({
+      pngBase64: "iVBORw0KGgoAAAANSUhEUg==",
+      width: 1024,
+      height: 512,
+    });
+    expect(exported!.pngBase64.startsWith("data:")).toBe(false);
+  });
+
+  it("test_clear_for_quiz_clears_or_renders_starter", () => {
+    const mock = makeFakeApi();
+    const adapter = createExcalidrawAdapter(mock.api);
+
+    mock.setElements([makeElement({ id: "existing" })]);
+    adapter.clearForQuiz();
+    expect(mock.updateScene).toHaveBeenLastCalledWith({ elements: [] });
+
+    const starterEl = makeElement({
+      id: "starter_1",
+      customData: { semanticId: "starter_1", label: "Starter", kind: "box" },
+    });
+    mock.updateScene.mockClear();
+    adapter.clearForQuiz({ opaque: { elements: [starterEl], files: {} } });
+    expect(mock.updateScene).toHaveBeenCalledWith({ elements: [starterEl] });
   });
 });

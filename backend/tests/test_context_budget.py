@@ -20,6 +20,7 @@ from app.prep.token_budget import estimate_tokens
 from app.session.context_budget import (
     HANDOFF_THRESHOLD_RATIO,
     MAX_ACTIVE_PROMPT_TOKENS,
+    _format_objective_with_diagrams,
     assemble_live_prompt,
     compact_dialogue_deterministically,
 )
@@ -400,3 +401,38 @@ async def test_objective_progression_board_snapshot_and_handoff_resume(tmp_path:
     assert resumed_snap.language == "ar-EG"
 
     await registry.aclose()
+
+
+def test_context_budget_renders_exam_focus_without_answer_keys() -> None:
+    obj = ObjectiveChunk(
+        number=1,
+        slug="paging-exam",
+        title="Paging & Offset Bits",
+        concepts_md="Virtual addresses split into VPN and offset.",
+        exam_focus=[
+            "Expect 4-choice MCQ computing offset bits from page size.",
+            "Watch for distractors that confuse frame count with page size.",
+        ],
+        quiz_prompt="How many offset bits for 4KB pages?",
+        quiz_rubric=["12 bits"],
+    )
+    rendered = _format_objective_with_diagrams(obj, [])
+    assert "### Exam Focus" in rendered
+    assert "- Expect 4-choice MCQ computing offset bits from page size." in rendered
+    assert "12 bits" not in rendered
+
+    report = assemble_live_prompt(
+        system_prompt=build_live_system_prompt("en"),
+        learning_profile_md="",
+        objective=obj,
+        diagrams=[],
+        board_summary="",
+        pointed_element=None,
+        compressed_summary="",
+        rolling_turns=[],
+        turn_instruction="Start teaching objective 1.",
+    )
+    prompt_text = "\n".join(m.content for m in report.messages)
+    assert "### Exam Focus" in prompt_text
+    assert report.total_tokens <= MAX_ACTIVE_PROMPT_TOKENS
+

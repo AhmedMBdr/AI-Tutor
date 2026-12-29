@@ -359,3 +359,51 @@ async def test_retry_prompt_includes_previous_json_parse_error():
     retry_msg = bad_llm.calls[1].messages[-1].content
     assert "Expecting ',' delimiter" in retry_msg
     assert 'escape' in retry_msg.lower()
+
+
+def test_exam_focus_block_ignores_stopwords_when_matching_cues():
+    from app.prep.exam_aligner import ExamAlignmentPlan, MatchedExamCue
+    from app.prep.objective_builder import _exam_focus_block
+    from app.vault.exam_models import ExamStyleProfile
+
+    plan = ExamAlignmentPlan(
+        exam_slug="os-midterm",
+        exam_title="OS Midterm",
+        alignment_mode="matched_questions",
+        style_profile=ExamStyleProfile(),
+        matched_cues=[
+            MatchedExamCue(
+                question_id="q-deadlock",
+                target_objective_number=None,
+                target_topic="Deadlock avoidance",
+                teaching_emphasis="Explain the banker algorithm and wait for graph with resources",
+                distractor_trap="Confusing starvation with deadlock",
+            ),
+            MatchedExamCue(
+                question_id="q-cache",
+                target_objective_number=None,
+                target_topic="TLB caching",
+                teaching_emphasis="Highlight TLB hit rate impact on effective access time",
+                distractor_trap="Ignoring page table walk penalty on miss",
+            ),
+        ],
+        lecture_focus_notes=[],
+    )
+
+    # Shares only stopwords ("the", "and", "for", "with") with q-deadlock, but shares "tlb"/"caching" with q-cache.
+    block = _exam_focus_block(
+        plan,
+        objective_number=1,
+        objective_text="The design and tradeoffs for TLB caching with hardware lookup",
+    )
+    assert "TLB hit rate" in block
+    assert "banker algorithm" not in block
+
+    # Shares ONLY stopwords with q-deadlock and nothing with q-cache -> no unrelated cue matched.
+    unrelated = _exam_focus_block(
+        plan,
+        objective_number=2,
+        objective_text="The architecture and design for systems with pipelines",
+    )
+    assert "banker algorithm" not in unrelated
+    assert "TLB hit rate" not in unrelated

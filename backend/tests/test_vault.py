@@ -41,7 +41,7 @@ def test_vault_isolation_prevents_double_nesting_and_path_traversal(tmp_path: Pa
 
     mgr_root = VaultManager(tmp_path)
     mgr_root.ensure_structure()
-    for sub in ("profile", "lectures", "sessions", "boards", "telemetry"):
+    for sub in ("profile", "lectures", "sessions", "boards", "telemetry", "exams"):
         assert (tmp_path / "AI-Tutor" / sub).is_dir()
 
     # Passing <Vault>/AI-Tutor directly must NOT create AI-Tutor/AI-Tutor
@@ -298,6 +298,7 @@ Trace binary search on [2, 4, 6].
     assert obj.prerequisites == []
     assert obj.worked_example == ""
     assert obj.misconceptions == []
+    assert obj.exam_focus == []
     assert obj.concepts_md == "Binary search halves the sorted search interval on every comparison."
 
 

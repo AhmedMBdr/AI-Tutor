@@ -60,6 +60,10 @@ function makeFakeBoardAdapter() {
       };
     }),
     isEditingText: vi.fn(() => false),
+    setDrawingMode: vi.fn(),
+    exportImage: vi.fn(async () => null),
+    getStudentElements: vi.fn(() => []),
+    clearForQuiz: vi.fn(),
   };
   return { adapter, rendered };
 }

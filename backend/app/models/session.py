@@ -102,6 +102,7 @@ class SessionStateSnapshot(BaseModel):
     last_prompt_tokens: int = 0
     last_handoff_filename: str | None = None
     last_board_filename: str | None = None
+    active_quiz_item_id: str | None = None
     restored_board_scene: dict[str, Any] | None = None
     objectives: list[ObjectiveSummary] = Field(default_factory=list)
 

@@ -1,3 +1,5 @@
+import type { AlignmentMode } from "./exam";
+
 export type OcrModeChoice = "standard" | "scanned_arabic";
 
 export type VisionModeChoice =
@@ -10,6 +12,7 @@ export type VisionModeChoice =
 export type PrepStage =
   | "extracting"
   | "describing_diagrams"
+  | "aligning_exam"
   | "building_objectives"
   | "ready"
   | "failed";
@@ -69,6 +72,7 @@ export interface ObjectiveChunk {
   visual_sequence: string[];
   teaching_steps?: TeachingStep[];
   misconceptions?: string[];
+  exam_focus?: string[];
   quiz_prompt: string;
   quiz_rubric: string[];
   token_count: number;
@@ -86,6 +90,10 @@ export interface LectureIndex {
   diagram_count: number;
   warnings: string[];
   objectives: ObjectiveSummary[];
+  exam_slug?: string | null;
+  exam_title?: string;
+  exam_alignment_mode?: AlignmentMode;
+  matched_exam_question_count?: number;
 }
 
 export interface LectureSummary {
@@ -96,6 +104,10 @@ export interface LectureSummary {
   diagram_count: number;
   updated_at: string;
   warnings: string[];
+  exam_slug?: string | null;
+  exam_title?: string;
+  exam_alignment_mode?: AlignmentMode;
+  matched_exam_question_count?: number;
 }
 
 export interface LectureDetail {

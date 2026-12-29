@@ -6,6 +6,8 @@ import type { EquationRenderMode } from "../../types/system";
 import { ExcalidrawBoard } from "../../whiteboard/ExcalidrawBoard";
 import { createExcalidrawAdapter } from "../../whiteboard/excalidraw/excalidrawAdapter";
 import { LessonSidebar } from "../LessonSidebar";
+import { QuizModeBanner } from "../quiz/QuizModeBanner";
+import { QuizPanel } from "../quiz/QuizPanel";
 import { TutorHeaderBar } from "./TutorHeaderBar";
 import { TutorModeBanners } from "./TutorModeBanners";
 
@@ -24,6 +26,7 @@ export function LiveTutorLayout({
 }: LiveTutorLayoutProps) {
   const snapshotMode = useSessionStore((s) => s.snapshot?.mode);
   const activeBranchTitle = useSessionStore((s) => s.activeBranchTitle);
+  const quiz = useSessionStore((s) => s.quiz);
   const attachBoard = useSessionStore((s) => s.attachBoard);
   const setPointedElement = useSessionStore((s) => s.setPointedElement);
 
@@ -35,6 +38,8 @@ export function LiveTutorLayout({
   );
 
   const inBranch = snapshotMode === "branch" || activeBranchTitle !== null;
+  const inQuiz = quiz !== null;
+  const drawingMode = quiz?.activeItem?.format === "whiteboard_draw";
 
   return (
     <div
@@ -54,6 +59,7 @@ export function LiveTutorLayout({
       />
 
       <TutorModeBanners onBackToLauncher={onBackToLauncher} onResume={onResume} />
+      <QuizModeBanner />
 
       <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
         <div
@@ -62,13 +68,19 @@ export function LiveTutorLayout({
             minWidth: 0,
             position: "relative",
             backgroundColor: "var(--bg-canvas)",
-            borderTop: inBranch ? "2px solid var(--accent-branch)" : "none",
+            borderTop: inBranch
+              ? "2px solid var(--accent-branch)"
+              : inQuiz
+                ? "2px solid var(--accent-quiz)"
+                : "none",
           }}
         >
           <ExcalidrawBoard
             onApiReady={handleApiReady}
             onPointerElementChange={setPointedElement}
+            drawingMode={drawingMode}
           />
+          <QuizPanel />
         </div>
         <LessonSidebar voice={voice} />
       </div>

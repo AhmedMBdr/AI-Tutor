@@ -46,6 +46,8 @@ export function createLifecycleActions(
       audioPlayer.resume();
       closeActiveSocket();
       rt.cancelledTurnIds.clear();
+      rt.savedLessonBoardBeforeQuiz = null;
+      rt.board?.setDrawingMode(false);
       clearPendingRestore();
       engine.reset();
       syncEngineToBoard();
@@ -55,6 +57,7 @@ export function createLifecycleActions(
         lessonTrack: [],
         branchStack: [],
         activeBranchTitle: null,
+        quiz: null,
         status: "idle",
         isPaused: false,
         activeVoiceCapture: null,
@@ -86,6 +89,8 @@ export function createLifecycleActions(
       audioPlayer.resume();
       closeActiveSocket();
       rt.cancelledTurnIds.clear();
+      rt.savedLessonBoardBeforeQuiz = null;
+      rt.board?.setDrawingMode(false);
       clearPendingRestore();
       engine.reset();
       set({
@@ -93,6 +98,7 @@ export function createLifecycleActions(
         currentCaption: "",
         branchStack: [],
         activeBranchTitle: null,
+        quiz: null,
         status: "idle",
         isPaused: false,
         activeVoiceCapture: null,
@@ -123,7 +129,13 @@ export function createLifecycleActions(
         targetLang ?? (currentLang === "ar-EG" ? "en" : "ar-EG");
 
       cancelLocalTurn(true);
-      const boardScene = serializeCurrentBoard();
+      const boardScene =
+        rt.savedLessonBoardBeforeQuiz ?? serializeCurrentBoard();
+      rt.savedLessonBoardBeforeQuiz = null;
+      rt.board?.setDrawingMode(false);
+      if (get().quiz !== null) {
+        set({ quiz: null });
+      }
 
       if (!rt.ws || rt.ws.readyState !== WS_OPEN) {
         const handoffFilename =
@@ -152,7 +164,13 @@ export function createLifecycleActions(
 
     endSession: async () => {
       cancelLocalTurn(true);
-      const boardScene = serializeCurrentBoard();
+      const boardScene =
+        rt.savedLessonBoardBeforeQuiz ?? serializeCurrentBoard();
+      rt.savedLessonBoardBeforeQuiz = null;
+      rt.board?.setDrawingMode(false);
+      if (get().quiz !== null) {
+        set({ quiz: null });
+      }
 
       if (rt.ws && rt.ws.readyState === WS_OPEN) {
         await new Promise<void>((resolve) => {
@@ -169,6 +187,7 @@ export function createLifecycleActions(
         wsConnected: false,
         activeVoiceCapture: null,
         latchedPointedElement: null,
+        quiz: null,
         status: "idle",
       });
     },
@@ -178,6 +197,8 @@ export function createLifecycleActions(
       audioPlayer.resume();
       closeActiveSocket();
       rt.cancelledTurnIds.clear();
+      rt.savedLessonBoardBeforeQuiz = null;
+      rt.board?.setDrawingMode(false);
       clearPendingRestore();
       engine.reset();
       syncEngineToBoard();
@@ -199,6 +220,7 @@ export function createLifecycleActions(
         lastHandoff: null,
         lastError: null,
         hasReplayableBeat: false,
+        quiz: null,
       });
     },
 

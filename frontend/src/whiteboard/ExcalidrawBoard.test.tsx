@@ -6,42 +6,60 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { HealthResponse } from "../types/system";
 import { useSystemStore } from "../state/systemStore";
 
-const { mockGetSceneElements, mockUpdateScene, mockConvertToExcalidrawElements } =
-  vi.hoisted(() => ({
-    mockGetSceneElements: vi.fn<ExcalidrawImperativeAPI["getSceneElements"]>(() => []),
-    mockUpdateScene: vi.fn(),
-    mockConvertToExcalidrawElements: vi.fn(
-      (elements: Array<Record<string, unknown>>, _opts?: { regenerateIds?: boolean }) =>
-        elements.map((el) => ({
-          ...el,
-          id: el.id ?? "generated-id",
-          customData: el.customData,
-        })) as unknown as ExcalidrawElement[],
-    ),
-  }));
+const {
+  mockGetSceneElements,
+  mockUpdateScene,
+  mockSetActiveTool,
+  mockConvertToExcalidrawElements,
+} = vi.hoisted(() => ({
+  mockGetSceneElements: vi.fn<ExcalidrawImperativeAPI["getSceneElements"]>(() => []),
+  mockUpdateScene: vi.fn(),
+  mockSetActiveTool: vi.fn(),
+  mockConvertToExcalidrawElements: vi.fn(
+    (elements: Array<Record<string, unknown>>, _opts?: { regenerateIds?: boolean }) =>
+      elements.map((el) => ({
+        ...el,
+        id: el.id ?? "generated-id",
+        customData: el.customData,
+      })) as unknown as ExcalidrawElement[],
+  ),
+}));
 
 vi.mock("@excalidraw/excalidraw", () => ({
   convertToExcalidrawElements: mockConvertToExcalidrawElements,
   Excalidraw: ({
     excalidrawAPI,
+    viewModeEnabled,
   }: {
     excalidrawAPI?: (api: {
       getSceneElements: typeof mockGetSceneElements;
       updateScene: typeof mockUpdateScene;
+      setActiveTool: typeof mockSetActiveTool;
     }) => void;
+    viewModeEnabled?: boolean;
   }) => {
     useEffect(() => {
       excalidrawAPI?.({
         getSceneElements: mockGetSceneElements,
         updateScene: mockUpdateScene,
+        setActiveTool: mockSetActiveTool,
       });
     }, [excalidrawAPI]);
-    return <div data-testid="excalidraw-mock" />;
+    return (
+      <div
+        data-testid="excalidraw-mock"
+        data-view-mode={viewModeEnabled === undefined ? "unset" : String(viewModeEnabled)}
+      />
+    );
   },
 }));
 
 import App from "../App";
-import { applySemanticElements, type SemanticElementSkeleton } from "./ExcalidrawBoard";
+import {
+  ExcalidrawBoard,
+  applySemanticElements,
+  type SemanticElementSkeleton,
+} from "./ExcalidrawBoard";
 
 const healthyResponse: HealthResponse = {
   status: "ok",
@@ -152,5 +170,33 @@ describe("ExcalidrawBoard and App health shell", () => {
       expect(offlinePill).toHaveAttribute("data-status", "offline");
     });
     expect(offlinePill).toHaveTextContent("Backend Offline");
+  });
+
+  it("ExcalidrawBoard drawingMode prop switches freedraw/selection tool and clears viewModeEnabled", async () => {
+    const { rerender } = render(<ExcalidrawBoard drawingMode={true} />);
+
+    await waitFor(() => {
+      expect(mockSetActiveTool).toHaveBeenCalledWith({ type: "freedraw" });
+    });
+    expect(mockUpdateScene).toHaveBeenCalledWith({
+      appState: { viewModeEnabled: false },
+    });
+    expect(screen.getByTestId("excalidraw-mock")).toHaveAttribute(
+      "data-view-mode",
+      "false",
+    );
+
+    mockSetActiveTool.mockClear();
+    mockUpdateScene.mockClear();
+
+    rerender(<ExcalidrawBoard drawingMode={false} />);
+    await waitFor(() => {
+      expect(mockSetActiveTool).toHaveBeenCalledWith({ type: "selection" });
+    });
+    expect(mockUpdateScene).not.toHaveBeenCalled();
+    expect(screen.getByTestId("excalidraw-mock")).toHaveAttribute(
+      "data-view-mode",
+      "unset",
+    );
   });
 });

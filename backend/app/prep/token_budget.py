@@ -39,6 +39,7 @@ def render_objective_text_for_budget(obj: ObjectiveChunk) -> str:
         "\n".join(item.strip() for item in visual_lines if item.strip()),
         step_notes,
         "\n".join(item.strip() for item in obj.misconceptions if item.strip()),
+        "\n".join(item.strip() for item in obj.exam_focus if item.strip()),
         obj.quiz_prompt.strip(),
         "\n".join(item.strip() for item in obj.quiz_rubric if item.strip()),
     ]
@@ -174,7 +175,7 @@ def enforce_objective_token_cap(
     candidate = obj.model_copy()
 
     # Trim supplementary teaching fields before touching core code/visual/concepts_md.
-    for field_name in ("misconceptions", "prerequisites"):
+    for field_name in ("exam_focus", "misconceptions", "prerequisites"):
         candidate, tokens = _trim_list_field(candidate, field_name, max_tokens)
         if tokens <= max_tokens:
             return _finalize_capped(obj, candidate, tokens)

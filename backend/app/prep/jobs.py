@@ -11,7 +11,15 @@ import uuid
 from app.config import SettingsStore
 from app.models.settings import AppSettings
 from app.prep.diagram_grounder import ground_diagrams, inject_diagram_descriptions
+from app.prep.exam_align_jobs import (
+    align_for_upload,
+    build_objective_summaries,
+    finalize_upload_alignment,
+    run_lecture_exam_align_job,
+)
 from app.prep.models import (
+    ExamAlignMode,
+    ExamModeChoice,
     ExtractionResult,
     OcrModeChoice,
     PrepJobStatus,
@@ -28,11 +36,11 @@ from app.providers.vision import (
     LocalLlamaVisionProvider,
     OpenAICompatibleVisionProvider,
 )
-from app.vault.manager import VaultManager, slugify
+from app.vault.exam_store import ExamVaultStore
+from app.vault.manager import VaultManager
 from app.vault.models import (
     DiagramDescription,
     LectureIndex,
-    ObjectiveSummary,
 )
 
 ExtractorFn = Callable[..., Awaitable[ExtractionResult]]
@@ -88,17 +96,13 @@ class PrepJobManager:
             self._tasks.pop(victim, None)
 
     def _resolve_vision_provider(
-        self,
-        settings: AppSettings,
-        vision_mode: VisionModeChoice,
+        self, settings: AppSettings, vision_mode: VisionModeChoice
     ) -> tuple[VisionProvider | None, bool, str | None]:
         if vision_mode == "skip":
             return None, False, None
-
         active = self._registry.get_vision()
         if vision_mode == "auto" or active.provider_id == vision_mode:
             return active, False, None
-
         p = settings.providers
         if vision_mode == "local_llama_vision":
             return (
@@ -114,24 +118,24 @@ class PrepJobManager:
             try:
                 return (
                     OpenAICompatibleVisionProvider(
-                        base_url=p.vision_base_url,
-                        model=p.vision_model,
-                        api_key=p.vision_api_key,
+                        base_url=p.vision_base_url, model=p.vision_model, api_key=p.vision_api_key
                     ),
                     True,
                     None,
                 )
             except VisionUnavailableError as exc:
                 return None, False, str(exc)
-
         return (
             GeminiFreeVisionProvider(
-                api_key=p.vision_api_key,
-                model=p.vision_model or "gemini-2.5-flash",
+                api_key=p.vision_api_key, model=p.vision_model or "gemini-2.5-flash"
             ),
             True,
             None,
         )
+
+    def _update_job(self, job_id: str, **updates: object) -> None:
+        if job_id in self._jobs:
+            self._jobs[job_id] = self._jobs[job_id].model_copy(update=updates)
 
     def start_job(
         self,
@@ -140,21 +144,61 @@ class PrepJobManager:
         *,
         ocr_mode: OcrModeChoice = "standard",
         vision_mode: VisionModeChoice = "auto",
+        exam_slug: str | None = None,
+        exam_mode: ExamModeChoice = "auto",
+    ) -> PrepJobStatus:
+        self._evict_if_needed()
+        job_id = uuid.uuid4().hex[:12]
+        status = PrepJobStatus(
+            job_id=job_id, stage="extracting", progress=0.15, source_filename=source_filename
+        )
+        self._jobs[job_id] = status
+        self._tasks[job_id] = asyncio.create_task(
+            self._run_job(job_id, temp_file, source_filename, ocr_mode, vision_mode, exam_slug, exam_mode)
+        )
+        return status.model_copy()
+
+    def start_align_job(
+        self,
+        lecture_slug: str,
+        *,
+        exam_slug: str | None = None,
+        mode: ExamAlignMode = "auto",
+        source_filename: str | None = None,
     ) -> PrepJobStatus:
         self._evict_if_needed()
         job_id = uuid.uuid4().hex[:12]
         status = PrepJobStatus(
             job_id=job_id,
-            stage="extracting",
-            progress=0.15,
-            source_filename=source_filename,
+            stage="aligning_exam",
+            progress=0.2,
+            source_filename=source_filename or lecture_slug,
+            lecture_slug=lecture_slug,
         )
         self._jobs[job_id] = status
-        task = asyncio.create_task(
-            self._run_job(job_id, temp_file, source_filename, ocr_mode, vision_mode)
+        self._tasks[job_id] = asyncio.create_task(
+            self._run_align_job(job_id, lecture_slug, exam_slug, mode)
         )
-        self._tasks[job_id] = task
         return status.model_copy()
+
+    async def _run_align_job(
+        self, job_id: str, lecture_slug: str, exam_slug: str | None, mode: ExamAlignMode
+    ) -> None:
+        settings = self._settings_store.current
+        try:
+            _, warnings = await run_lecture_exam_align_job(
+                settings=settings,
+                llm_provider=self._registry.get_llm(),
+                lecture_slug=lecture_slug,
+                exam_slug=exam_slug,
+                mode=mode,
+            )
+            self._update_job(job_id, stage="ready", progress=1.0, lecture_slug=lecture_slug, warnings=warnings)
+        except asyncio.CancelledError:
+            self._update_job(job_id, stage="failed", error="Exam alignment job cancelled.")
+            raise
+        except Exception as exc:
+            self._update_job(job_id, stage="failed", error=_sanitize_error(exc, settings))
 
     def get_job(self, job_id: str) -> PrepJobStatus | None:
         status = self._jobs.get(job_id)
@@ -183,6 +227,8 @@ class PrepJobManager:
         source_filename: str,
         ocr_mode: OcrModeChoice,
         vision_mode: VisionModeChoice,
+        exam_slug: str | None = None,
+        exam_mode: ExamModeChoice = "auto",
     ) -> None:
         settings = self._settings_store.current
         temp_vision: VisionProvider | None = None
@@ -207,13 +253,12 @@ class PrepJobManager:
                 cache_dir=Path(settings.docling_cache_dir),
             )
 
-            self._jobs[job_id] = self._jobs[job_id].model_copy(
-                update={
-                    "stage": "describing_diagrams",
-                    "progress": 0.45,
-                    "ocr_engine_used": extraction.ocr_engine_used,
-                    "peak_rss_mb": extraction.peak_rss_mb,
-                }
+            self._update_job(
+                job_id,
+                stage="describing_diagrams",
+                progress=0.45,
+                ocr_engine_used=extraction.ocr_engine_used,
+                peak_rss_mb=extraction.peak_rss_mb,
             )
 
             vision_provider, owns_vision, unavailable_reason = self._resolve_vision_provider(
@@ -226,22 +271,15 @@ class PrepJobManager:
                 if unavailable_reason is not None and extraction.diagrams:
                     diagrams = [
                         DiagramDescription(
-                            diagram_id=d.diagram_id,
-                            filename=d.filename,
-                            page_number=d.page_number,
-                            caption=d.caption,
-                            status="vision_skipped",
-                            skip_reason=unavailable_reason,
+                            diagram_id=d.diagram_id, filename=d.filename, page_number=d.page_number,
+                            caption=d.caption, status="vision_skipped", skip_reason=unavailable_reason,
                         )
                         for d in extraction.diagrams
                     ]
                     warnings = [f"Diagram vision skipped: {unavailable_reason}"]
                 else:
                     diagrams, warnings = await ground_diagrams(
-                        extraction.diagrams,
-                        assets_dir,
-                        vision_provider,
-                        skip_vision=(vision_mode == "skip"),
+                        extraction.diagrams, assets_dir, vision_provider, skip_vision=(vision_mode == "skip")
                     )
             finally:
                 if owns_vision and temp_vision is not None:
@@ -249,76 +287,56 @@ class PrepJobManager:
                     temp_vision = None
 
             grounded_md = inject_diagram_descriptions(extraction.markdown, diagrams)
+            exam_store = ExamVaultStore(vm)
+            llm = self._registry.get_llm()
+            exam_doc = exam_plan = None
+            if exam_slug:
+                self._update_job(job_id, stage="aligning_exam", progress=0.6, warnings=warnings)
+                exam_doc, exam_plan = await align_for_upload(
+                    exam_store=exam_store, exam_slug=exam_slug, exam_mode=exam_mode,
+                    lecture_title=lecture_title, grounded_md=grounded_md, llm_provider=llm,
+                )
 
-            self._jobs[job_id] = self._jobs[job_id].model_copy(
-                update={
-                    "stage": "building_objectives",
-                    "progress": 0.75,
-                    "warnings": warnings,
-                }
-            )
-
+            self._update_job(job_id, stage="building_objectives", progress=0.75, warnings=warnings)
             objectives = await build_objectives(
-                grounded_md,
-                lecture_title=lecture_title,
-                llm_provider=self._registry.get_llm(),
+                grounded_md, lecture_title=lecture_title, llm_provider=llm, exam_plan=exam_plan
             )
 
             warnings = list(warnings)
+            alignment = None
+            if exam_doc is not None and exam_plan is not None:
+                alignment, objectives, align_warnings = await finalize_upload_alignment(
+                    exam=exam_doc, plan=exam_plan, objectives=objectives, llm_provider=llm
+                )
+                warnings.extend(align_warnings)
+
             warnings.extend(check_figure_grounding(extraction.markdown, len(diagrams)))
             for obj in objectives:
                 warnings.extend(check_objective_quality(obj))
 
             now = _utc_now_iso()
-            summaries = [
-                ObjectiveSummary(
-                    number=obj.number,
-                    slug=obj.slug,
-                    filename=f"obj-{obj.number:02d}-{slugify(obj.slug)}.md",
-                    title=obj.title,
-                    token_count=obj.token_count,
-                    source_pages=obj.source_pages,
-                )
-                for obj in objectives
-            ]
             index = LectureIndex(
-                slug=slug,
-                title=lecture_title,
-                source_filename=source_filename,
-                source_hash=source_hash,
-                created_at=now,
-                updated_at=now,
-                ocr_mode=ocr_mode,
-                ocr_engine_used=extraction.ocr_engine_used,
-                diagram_count=len(diagrams),
-                warnings=warnings,
-                objectives=summaries,
+                slug=slug, title=lecture_title, source_filename=source_filename, source_hash=source_hash,
+                created_at=now, updated_at=now, ocr_mode=ocr_mode,
+                ocr_engine_used=extraction.ocr_engine_used, diagram_count=len(diagrams),
+                warnings=warnings, objectives=build_objective_summaries(objectives),
+                exam_slug=alignment.exam_slug if alignment else None,
+                exam_title=alignment.exam_title if alignment else "",
+                exam_alignment_mode=alignment.alignment_mode if alignment else "none",
+                matched_exam_question_count=len(alignment.matched_question_ids) if alignment else 0,
             )
             vm.write_lecture(index, objectives, diagrams)
+            exam_store.write_grounded_markdown(slug, grounded_md)
+            if alignment is not None:
+                exam_store.write_lecture_exam_alignment(slug, alignment)
             lecture_persisted = True
 
-            self._jobs[job_id] = self._jobs[job_id].model_copy(
-                update={
-                    "stage": "ready",
-                    "progress": 1.0,
-                    "lecture_slug": slug,
-                    "warnings": warnings,
-                }
-            )
+            self._update_job(job_id, stage="ready", progress=1.0, lecture_slug=slug, warnings=warnings)
         except asyncio.CancelledError:
-            if job_id in self._jobs:
-                self._jobs[job_id] = self._jobs[job_id].model_copy(
-                    update={"stage": "failed", "error": "Prep job cancelled."}
-                )
+            self._update_job(job_id, stage="failed", error="Prep job cancelled.")
             raise
         except Exception as exc:
-            if job_id in self._jobs:
-                self._jobs[job_id] = self._jobs[job_id].model_copy(
-                    update={
-                        "stage": "failed",
-                        "error": _sanitize_error(exc, settings),
-                    }
-                )
+            self._update_job(job_id, stage="failed", error=_sanitize_error(exc, settings))
         finally:
             temp_file.unlink(missing_ok=True)
             if owns_vision and temp_vision is not None:

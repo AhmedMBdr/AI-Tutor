@@ -337,6 +337,7 @@ function resetStores() {
     lastHandoff: null,
     lastError: null,
     hasReplayableBeat: false,
+    quiz: null,
   });
 }
 
@@ -1313,5 +1314,78 @@ describe("TutorView, LessonSidebar, Handoff Launcher & App integration", () => {
         value: originalAudioContext,
       });
     }
+  });
+
+  it("renders_start_quiz_button_and_activates_quiz_banner_and_panel_on_quiz_started", async () => {
+    const objDoneSnapshot = makeSnapshot({
+      session_id: "sess-quiz-1",
+      mode: "objective_complete",
+      completed_objective_numbers: [1],
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/sessions" && method === "POST") {
+        return Promise.resolve(jsonResponse(objDoneSnapshot));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    usePrepStore.setState({
+      activeView: "whiteboard",
+      activeLesson: {
+        slug: "virtual-memory-basics",
+        title: "Virtual Memory Basics",
+        language: "en",
+      },
+    });
+
+    render(<TutorView />);
+
+    await waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    });
+    const ws = FakeWebSocket.instances[0]!;
+
+    await act(async () => {
+      ws.triggerOpen();
+      ws.receive({ type: "SESSION_STATE", snapshot: objDoneSnapshot });
+      await flushAsync();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /start quiz/i }));
+    expect(ws.sent.some((m) => m.type === "START_QUIZ")).toBe(true);
+
+    await act(async () => {
+      ws.receive({
+        type: "QUIZ_STARTED",
+        objective_number: 1,
+        quiz_prompt: "Draw the page table lookup.",
+        items: [
+          {
+            item_id: "obj-01-wb-1",
+            format: "whiteboard_draw",
+            source: "default_whiteboard",
+            exam_question_id: null,
+            prompt: "Draw the page table lookup.",
+            options: [],
+            rubric: ["VPN", "PFN"],
+            explanation_hint: "",
+            starter_actions: [],
+          },
+        ],
+        current_index: 0,
+        vision_available: true,
+        exam_alignment_mode: "none",
+        exam_title: "",
+        lesson_board_filename: null,
+      });
+      await flushAsync();
+    });
+
+    expect(screen.getByTestId("quiz-mode-banner")).toBeInTheDocument();
+    expect(screen.getByTestId("quiz-panel")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /submit drawing/i })).toBeInTheDocument();
   });
 });

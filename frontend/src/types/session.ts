@@ -1,5 +1,8 @@
 import type { Beat } from "./dsl";
 import type { ObjectiveSummary } from "./prep";
+import type { QuizClientWsMessage, QuizServerWsMessage } from "./quiz";
+
+export type { QuizClientWsMessage, QuizServerWsMessage } from "./quiz";
 
 export type SessionLanguage = "en" | "ar-EG";
 
@@ -147,8 +150,7 @@ export type ClientWsMessage =
       board_summary: string;
     }
   | { type: "RETURN_FROM_BRANCH" }
-  | { type: "START_QUIZ" }
-  | { type: "SUBMIT_QUIZ"; answer?: unknown }
+  | QuizClientWsMessage
   | {
       type: "END_SESSION";
       switch_to_language?: SessionLanguage | null;
@@ -212,13 +214,7 @@ export type ServerWsMessage =
       handoff: SessionHandoffMeta;
       switch_to_language?: SessionLanguage | null;
     }
-  | { type: "QUIZ_STARTED"; objective_number: number; quiz_prompt: string }
-  | {
-      type: "QUIZ_RESULT";
-      passed: boolean;
-      feedback: string;
-      recoverable?: boolean;
-    }
+  | QuizServerWsMessage
   | {
       type: "ERROR";
       turn_id?: string;

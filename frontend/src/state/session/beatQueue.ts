@@ -1,10 +1,12 @@
 import type { WhiteboardAction } from "../../types/dsl";
+import type { WhiteboardLayoutEngine } from "../../whiteboard/layoutEngine";
 import type { BoardSync } from "./boardSync";
 import type { StoreCtx } from "./runtime";
 import type { TrackItems } from "./trackItems";
 import type { WsClient } from "./wsClient";
 
 export type BeatQueue = ReturnType<typeof createBeatQueue>;
+type SnapshotArg = Parameters<WhiteboardLayoutEngine["loadSnapshot"]>[0];
 
 export type BeatQueueDeps = Pick<TrackItems, "pushTrackItem"> &
   Pick<WsClient, "sendWs"> &
@@ -62,6 +64,8 @@ export function createBeatQueue(
 
     const state = get();
     if (
+      state.quiz !== null ||
+      state.snapshot?.mode === "quiz" ||
       state.snapshot?.mode === "ended" ||
       state.snapshot?.mode === "objective_complete"
     ) {
@@ -150,13 +154,28 @@ export function createBeatQueue(
         }
         rt.wsClosedBranchCountByTurn.delete(turnId);
 
-        const layoutResult = await engine.applyActions(filteredActions);
-        if (myFence !== rt.cancelFence || turnId !== get().activeTurnId) {
-          break;
-        }
+        const inWhiteboardQuiz =
+          get().quiz?.activeItem?.format === "whiteboard_draw";
+        if (!inWhiteboardQuiz || filteredActions.length > 0) {
+          if (inWhiteboardQuiz && rt.board) {
+            const snap = rt.board.restore(
+              rt.board.serialize({ excludeDeleted: true }),
+            );
+            if (snap) {
+              engine.loadSnapshot({
+                elements: snap.elements as SnapshotArg["elements"],
+                files: snap.files as SnapshotArg["files"],
+              });
+            }
+          }
+          const layoutResult = await engine.applyActions(filteredActions);
+          if (myFence !== rt.cancelFence || turnId !== get().activeTurnId) {
+            break;
+          }
 
-        syncEngineToBoard(layoutResult.newElements.map((el) => el.id));
-        syncBranchState();
+          syncEngineToBoard(layoutResult.newElements.map((el) => el.id));
+          syncBranchState();
+        }
 
         if (openedBranchTitle) {
           pushTrackItem({

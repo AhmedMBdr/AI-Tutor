@@ -1,4 +1,5 @@
 import type { MicMode, ServerWsMessage } from "../../types/session";
+import type { QuizSlice } from "./actions/quiz";
 import type { BeatQueue } from "./beatQueue";
 import type { StoreCtx } from "./runtime";
 import type { TrackItems } from "./trackItems";
@@ -12,6 +13,7 @@ export type ServerMessageHandlerMap = {
 export type ServerMessageDeps = Pick<TrackItems, "pushTrackItem"> &
   Pick<BeatQueue, "cancelLocalTurn" | "maybeFinishTurn" | "drainWorkQueue"> & {
     writePersistedMicMode: (mode: MicMode) => void;
+    quizHandlers: QuizSlice["handlers"];
   };
 
 export function createServerMessageHandler(
@@ -25,6 +27,7 @@ export function createServerMessageHandler(
     maybeFinishTurn,
     drainWorkQueue,
     writePersistedMicMode,
+    quizHandlers,
   } = deps;
 
   const handlers: ServerMessageHandlerMap = {
@@ -261,17 +264,23 @@ export function createServerMessageHandler(
       if (hadActiveTurn) {
         cancelLocalTurn(true);
       }
-      set({
+      set((state) => ({
         activeVoiceCapture: null,
         latchedPointedElement: null,
         lastError: msg.message,
         activeTurnId: null,
+        quiz: state.quiz ? { ...state.quiz, submitting: false } : null,
         status: msg.recoverable === false || hadActiveTurn ? "error" : "idle",
-      });
+      }));
     },
 
-    QUIZ_STARTED: () => {},
-    QUIZ_RESULT: () => {},
+    QUIZ_STARTED: quizHandlers.onQuizStarted,
+    QUIZ_ITEM_READY: quizHandlers.onQuizItemReady,
+    QUIZ_FINISH_REQUESTED: quizHandlers.onQuizFinishRequested,
+    QUIZ_NEEDS_VERBAL_WALKTHROUGH: quizHandlers.onQuizNeedsVerbalWalkthrough,
+    QUIZ_RESULT: quizHandlers.onQuizResult,
+    QUIZ_FEEDBACK_AUDIO: quizHandlers.onQuizFeedbackAudio,
+    QUIZ_CLOSED: quizHandlers.onQuizClosed,
   };
 
   const handleServerMessage = (msg: ServerWsMessage) => {

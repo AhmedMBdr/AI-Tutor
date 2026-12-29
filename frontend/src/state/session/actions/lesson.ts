@@ -11,6 +11,7 @@ export type LessonActionDeps = Pick<TrackItems, "pushTrackItem"> &
   Pick<
     BoardSync,
     | "clearPendingRestore"
+    | "restoreSavedBoard"
     | "syncEngineToBoard"
     | "serializeCurrentBoard"
     | "syncBranchState"
@@ -18,15 +19,16 @@ export type LessonActionDeps = Pick<TrackItems, "pushTrackItem"> &
   >;
 
 export function createLessonActions(
-  ctx: Pick<StoreCtx, "set" | "get" | "engine" | "audioPlayer">,
+  ctx: Pick<StoreCtx, "set" | "get" | "rt" | "engine" | "audioPlayer">,
   deps: LessonActionDeps,
 ) {
-  const { set, get, engine, audioPlayer } = ctx;
+  const { set, get, rt, engine, audioPlayer } = ctx;
   const {
     pushTrackItem,
     sendWs,
     cancelLocalTurn,
     clearPendingRestore,
+    restoreSavedBoard,
     syncEngineToBoard,
     serializeCurrentBoard,
     syncBranchState,
@@ -43,7 +45,17 @@ export function createLessonActions(
 
       cancelLocalTurn(true);
       audioPlayer.resume();
-      const boardScene = switchingObjective ? serializeCurrentBoard() : undefined;
+      const savedLessonBoard = rt.savedLessonBoardBeforeQuiz;
+      if (get().quiz !== null || savedLessonBoard !== null) {
+        rt.savedLessonBoardBeforeQuiz = null;
+        rt.board?.setDrawingMode(false);
+        if (!switchingObjective && savedLessonBoard !== null) {
+          restoreSavedBoard(savedLessonBoard);
+        }
+      }
+      const boardScene = switchingObjective
+        ? (savedLessonBoard ?? serializeCurrentBoard())
+        : undefined;
       if (switchingObjective) {
         clearPendingRestore();
         engine.reset();
@@ -56,6 +68,7 @@ export function createLessonActions(
         status: "thinking",
         isPaused: false,
         lastError: null,
+        quiz: null,
       });
       sendWs({
         type: "START_OBJECTIVE",

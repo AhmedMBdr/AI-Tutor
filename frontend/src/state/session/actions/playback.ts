@@ -68,6 +68,8 @@ export function createPlaybackActions(
           !state.isPaused &&
           rt.pendingAutoNextBeat &&
           state.wsConnected &&
+          state.quiz === null &&
+          state.snapshot?.mode !== "quiz" &&
           state.snapshot?.mode !== "ended" &&
           state.snapshot?.mode !== "objective_complete"
         ) {

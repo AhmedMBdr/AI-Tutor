@@ -11,6 +11,8 @@ from app.api.system import SettingsStoreDep
 from app.config import SettingsStore
 from app.prep.lesson_builder import PrepJobManager
 from app.prep.models import (
+    AlignExamRequest,
+    ExamModeChoice,
     ObjectiveUpdateRequest,
     OcrModeChoice,
     PrepJobStatus,
@@ -22,6 +24,8 @@ from app.prep.token_budget import (
     estimate_tokens,
     render_objective_text_for_budget,
 )
+from app.vault.exam_models import LectureExamAlignment
+from app.vault.exam_store import ExamVaultStore
 from app.vault.manager import (
     VaultManager,
     VaultNotConfiguredError,
@@ -61,8 +65,18 @@ async def upload_lecture_for_prep(
     manager: PrepJobManagerDep,
     ocr_mode: Annotated[OcrModeChoice, Form()] = "standard",
     vision_mode: Annotated[VisionModeChoice, Form()] = "auto",
+    exam_slug: Annotated[str | None, Form()] = None,
+    exam_mode: Annotated[ExamModeChoice, Form()] = "auto",
 ) -> PrepJobStatus:
-    _get_vault_manager(store)
+    vm = _get_vault_manager(store)
+    cleaned_exam_slug = exam_slug.strip() or None if exam_slug else None
+    if cleaned_exam_slug:
+        try:
+            ExamVaultStore(vm).read_exam(cleaned_exam_slug)
+        except VaultPathEscapeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except VaultNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     source_filename = Path(file.filename or "").name
     ext = Path(source_filename).suffix.lower()
@@ -103,6 +117,8 @@ async def upload_lecture_for_prep(
             source_filename,
             ocr_mode=ocr_mode,
             vision_mode=vision_mode,
+            exam_slug=cleaned_exam_slug,
+            exam_mode=exam_mode,
         )
         handed_off = True
         return status
@@ -199,6 +215,7 @@ def update_lecture_objective(
             visual_sequence=payload.visual_sequence,
             teaching_steps=existing.teaching_steps,
             misconceptions=payload.misconceptions,
+            exam_focus=existing.exam_focus,
             quiz_prompt=payload.quiz_prompt,
             quiz_rubric=payload.quiz_rubric,
         )
@@ -216,3 +233,47 @@ def update_lecture_objective(
     final_obj = updated.model_copy(update={"token_count": token_count})
     vm.write_objective(slug, final_obj)
     return final_obj
+
+
+@router.post("/lectures/{slug}/align-exam", status_code=202)
+async def align_lecture_with_exam(
+    slug: str,
+    payload: AlignExamRequest,
+    store: SettingsStoreDep,
+    manager: PrepJobManagerDep,
+) -> PrepJobStatus:
+    vm = _get_vault_manager(store)
+    try:
+        lecture_index = vm.read_lecture_index(slug)
+    except VaultPathEscapeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except VaultNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    cleaned_exam_slug = payload.exam_slug.strip() or None if payload.exam_slug else None
+    if cleaned_exam_slug and payload.mode != "ignore":
+        try:
+            ExamVaultStore(vm).read_exam(cleaned_exam_slug)
+        except VaultPathEscapeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except VaultNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return manager.start_align_job(
+        slug,
+        exam_slug=cleaned_exam_slug,
+        mode=payload.mode,
+        source_filename=lecture_index.source_filename,
+    )
+
+
+@router.get("/lectures/{slug}/exam-alignment")
+def get_lecture_exam_alignment(slug: str, store: SettingsStoreDep) -> LectureExamAlignment:
+    vm = _get_vault_manager(store)
+    try:
+        vm.read_lecture_index(slug)
+    except VaultPathEscapeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except VaultNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return ExamVaultStore(vm).read_lecture_exam_alignment(slug) or LectureExamAlignment()

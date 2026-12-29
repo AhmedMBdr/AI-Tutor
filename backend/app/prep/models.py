@@ -3,6 +3,8 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 OcrModeChoice = Literal["standard", "scanned_arabic"]
+ExamModeChoice = Literal["auto", "style_only"]
+ExamAlignMode = Literal["auto", "style_only", "ignore"]
 VisionModeChoice = Literal[
     "auto",
     "local_llama_vision",
@@ -13,6 +15,7 @@ VisionModeChoice = Literal[
 PrepStage = Literal[
     "extracting",
     "describing_diagrams",
+    "aligning_exam",
     "building_objectives",
     "ready",
     "failed",
@@ -61,3 +64,8 @@ class ObjectiveUpdateRequest(BaseModel):
     misconceptions: list[str] = Field(default_factory=list)
     quiz_prompt: str
     quiz_rubric: list[str] = Field(default_factory=list)
+
+
+class AlignExamRequest(BaseModel):
+    exam_slug: str | None = None
+    mode: ExamAlignMode = "auto"

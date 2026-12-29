@@ -28,6 +28,8 @@ export interface SessionRuntime {
   ws: WebSocketLike | null;
   board: BoardAdapter | null;
   pendingRestoreScene: Record<string, unknown> | null;
+  savedLessonBoardBeforeQuiz: Record<string, unknown> | null;
+  quizAudioSeq: number;
   cancelFence: number;
   trackSeq: number;
   draining: boolean;
@@ -59,6 +61,8 @@ export function createSessionRuntime(): SessionRuntime {
     ws: null,
     board: null,
     pendingRestoreScene: null,
+    savedLessonBoardBeforeQuiz: null,
+    quizAudioSeq: 0,
     cancelFence: 0,
     trackSeq: 0,
     draining: false,

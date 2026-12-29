@@ -17,7 +17,7 @@ from app.vault.models import (
     TeachingStep,
 )
 
-_SUBDIRS = ("profile", "lectures", "sessions", "boards", "telemetry")
+_SUBDIRS = ("profile", "lectures", "sessions", "boards", "telemetry", "exams")
 _PROFILE_FILE = "learning-profile.md"
 _REFLECTIONS_FILE = "reflection-history.md"
 _INDEX_FILE = "index.md"
@@ -26,7 +26,7 @@ _NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---(?:\n(.*))?\Z", re.DOTALL)
 # Stop at any known post-concepts objective section while allowing ## subheadings inside concepts_md.
 _CONCEPTS_SECTION_RE = re.compile(
-    r"(?:^|\n)## Core Concepts\n(.*?)(?=\n## (?:Worked Example|Code & Equations|Diagrams|Teaching Steps|Visual Teaching Sequence|Common Misconceptions|Whiteboard Quiz|Grading Rubric)(?:\n|\Z)|\Z)",
+    r"(?:^|\n)## Core Concepts\n(.*?)(?=\n## (?:Worked Example|Code & Equations|Diagrams|Teaching Steps|Visual Teaching Sequence|Common Misconceptions|Exam Focus|Whiteboard Quiz|Grading Rubric)(?:\n|\Z)|\Z)",
     re.DOTALL,
 )
 
@@ -171,6 +171,8 @@ def _format_objective_md(objective: ObjectiveChunk) -> str:
         sections.append(
             f"## Common Misconceptions\n\n{_format_bullets(objective.misconceptions)}"
         )
+    if objective.exam_focus:
+        sections.append(f"## Exam Focus\n\n{_format_bullets(objective.exam_focus)}")
     sections.append(f"## Whiteboard Quiz\n\n{objective.quiz_prompt.strip()}")
     sections.append(f"## Grading Rubric\n\n{_format_bullets(objective.quiz_rubric)}")
     body = "\n\n".join(sections)
@@ -341,6 +343,10 @@ class VaultManager:
                     diagram_count=index.diagram_count,
                     updated_at=index.updated_at,
                     warnings=index.warnings,
+                    exam_slug=index.exam_slug,
+                    exam_title=index.exam_title,
+                    exam_alignment_mode=index.exam_alignment_mode,
+                    matched_exam_question_count=index.matched_exam_question_count,
                 )
             )
         return summaries
