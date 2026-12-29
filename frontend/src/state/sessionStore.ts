@@ -11,7 +11,6 @@ import {
 import { TutorAudioPlayer } from "../audio/audioPlayer";
 import type { WhiteboardAction } from "../types/dsl";
 import type {
-  ClientWsMessage,
   LessonTrackItem,
   MicMode,
   PlaybackSpeed,
@@ -23,24 +22,19 @@ import type {
   VoiceCaptureSource,
 } from "../types/session";
 import type { EquationRenderMode } from "../types/system";
-import {
-  WhiteboardLayoutEngine,
-  scrollIfOutsideViewport,
-} from "../whiteboard/layoutEngine";
+import { WhiteboardLayoutEngine } from "../whiteboard/layoutEngine";
 import {
   getVisibleBoardSummary,
   type PointedElement,
 } from "../whiteboard/pointerTracker";
-import {
-  restoreBoardFromExcalidraw,
-  serializeBoardToExcalidraw,
-} from "../whiteboard/sceneSerializer";
+import { createBoardSync } from "./session/boardSync";
 import {
   WS_OPEN,
   createSessionRuntime,
   type StoreCtx,
 } from "./session/runtime";
 import { createTrackItems } from "./session/trackItems";
+import { createWsClient } from "./session/wsClient";
 
 const MIC_MODE_STORAGE_KEY = "tutor.micMode";
 
@@ -185,81 +179,6 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
 
   const rt = createSessionRuntime();
 
-  const sendWs = (msg: ClientWsMessage): boolean => {
-    if (!rt.ws || rt.ws.readyState !== WS_OPEN) {
-      return false;
-    }
-    rt.ws.send(JSON.stringify(msg));
-    return true;
-  };
-
-  const syncEngineToBoard = (
-    filesToAdd: ReturnType<WhiteboardLayoutEngine["getFiles"]>[string][] = [],
-    newElements: ReturnType<WhiteboardLayoutEngine["getElements"]> = [],
-  ) => {
-    if (!rt.boardApi) {
-      return;
-    }
-    if (filesToAdd.length > 0 && typeof rt.boardApi.addFiles === "function") {
-      rt.boardApi.addFiles(filesToAdd);
-    }
-    rt.boardApi.updateScene({ elements: engine.getElements() });
-    if (
-      newElements.length > 0 &&
-      typeof rt.boardApi.getAppState === "function" &&
-      typeof rt.boardApi.scrollToContent === "function"
-    ) {
-      scrollIfOutsideViewport(rt.boardApi, newElements);
-    }
-  };
-
-  const serializeCurrentBoard = (): Record<string, unknown> => {
-    const elements = rt.boardApi?.getSceneElements?.() ?? engine.getElements();
-    const appState = rt.boardApi?.getAppState?.() ?? {};
-    const files = rt.boardApi?.getFiles?.() ?? engine.getFiles();
-    return serializeBoardToExcalidraw(elements, appState, files, {
-      excludeDeleted: true,
-    }) as unknown as Record<string, unknown>;
-  };
-
-  const restoreSavedBoard = (rawScene: Record<string, unknown> | null) => {
-    if (!rawScene) {
-      return;
-    }
-    const restored = restoreBoardFromExcalidraw(rawScene);
-    engine.loadSnapshot({
-      elements: restored.elements,
-      files: restored.files,
-    });
-    syncEngineToBoard(Object.values(restored.files));
-  };
-
-  const closeActiveSocket = () => {
-    if (rt.ws) {
-      const current = rt.ws;
-      rt.ws = null;
-      current.onopen = null;
-      current.onmessage = null;
-      current.onerror = null;
-      current.onclose = null;
-      try {
-        current.close();
-      } catch {
-        // Ignore already-closed sockets.
-      }
-    }
-    if (rt.pendingLanguageSwitch) {
-      const pending = rt.pendingLanguageSwitch;
-      rt.pendingLanguageSwitch = null;
-      pending.reject(new Error("Session closed"));
-    }
-    if (rt.pendingEndSessionResolve) {
-      const resolve = rt.pendingEndSessionResolve;
-      rt.pendingEndSessionResolve = null;
-      resolve();
-    }
-  };
-
   return create<SessionStoreState>((set, get) => {
     const ctx: StoreCtx = {
       set,
@@ -270,15 +189,22 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       api,
       createWebSocket,
     };
-    const { pushTrackItem } = createTrackItems(ctx);
-
-    const syncBranchState = () => {
-      const titles = engine.getBranchTitles();
-      set({
-        branchStack: titles,
-        activeBranchTitle: titles.length > 0 ? titles[titles.length - 1]! : null,
-      });
-    };
+    const track = createTrackItems(ctx);
+    const { pushTrackItem } = track;
+    const wsClient = createWsClient(ctx);
+    const { sendWs, closeActiveSocket } = wsClient;
+    const board = createBoardSync(ctx, track);
+    const {
+      syncEngineToBoard,
+      serializeCurrentBoard,
+      restoreSavedBoard,
+      syncBranchState,
+      applyBranchOpenIdempotent,
+      applyBranchCloseIdempotent,
+      attachBoardApi,
+      setPointedElement,
+      setEquationMode,
+    } = board;
 
     const cancelLocalTurn = (recordTurnId = true) => {
       const currentTurnId = get().activeTurnId;
@@ -292,43 +218,6 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       rt.pendingAutoNextBeat = false;
       audioPlayer.stopAll();
       set({ activeTurnId: null, activeBeatId: null });
-    };
-
-    const applyBranchOpenIdempotent = async (title: string) => {
-      const titles = engine.getBranchTitles();
-      if (titles.length > 0 && titles[titles.length - 1] === title) {
-        return;
-      }
-      const res = await engine.applyActions([{ type: "open_branch", title }]);
-      syncEngineToBoard(res.filesToAdd, res.newElements);
-      syncBranchState();
-      pushTrackItem({
-        kind: "branch_open",
-        text: `Branch: ${title}`,
-        branchTitle: title,
-        inBranch: true,
-      });
-    };
-
-    const applyBranchCloseIdempotent = async (title?: string): Promise<boolean> => {
-      const titles = engine.getBranchTitles();
-      if (titles.length === 0) {
-        return false;
-      }
-      if (title && titles[titles.length - 1] !== title) {
-        return false;
-      }
-      const closingTitle = title ?? titles[titles.length - 1]!;
-      const res = await engine.applyActions([{ type: "close_branch" }]);
-      syncEngineToBoard(res.filesToAdd, res.newElements);
-      syncBranchState();
-      pushTrackItem({
-        kind: "branch_close",
-        text: `Returned from ${closingTitle}`,
-        branchTitle: closingTitle,
-        inBranch: false,
-      });
-      return true;
     };
 
     const maybeFinishTurn = () => {
@@ -754,63 +643,8 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       }
     };
 
-    const connectSocket = (sessionId: string) => {
-      closeActiveSocket();
-      const url = api.buildSessionWsUrl(sessionId);
-      const socket = createWebSocket(url);
-      rt.ws = socket;
-
-      socket.onopen = () => {
-        if (rt.ws !== socket) {
-          return;
-        }
-        set({ wsConnected: true });
-      };
-
-      socket.onmessage = (event) => {
-        if (rt.ws !== socket) {
-          return;
-        }
-        try {
-          const parsed = JSON.parse(event.data) as ServerWsMessage;
-          handleServerMessage(parsed);
-        } catch {
-          set({ lastError: "Malformed WebSocket message received from tutor." });
-        }
-      };
-
-      socket.onerror = () => {
-        if (rt.ws !== socket) {
-          return;
-        }
-        set({ lastError: "WebSocket connection error." });
-      };
-
-      socket.onclose = () => {
-        if (rt.ws !== socket) {
-          return;
-        }
-        rt.ws = null;
-        set((state) => ({
-          wsConnected: false,
-          activeVoiceCapture: null,
-          latchedPointedElement: null,
-          status: state.activeVoiceCapture !== null ? "idle" : state.status,
-        }));
-        if (rt.pendingLanguageSwitch) {
-          const pending = rt.pendingLanguageSwitch;
-          rt.pendingLanguageSwitch = null;
-          pending.reject(
-            new Error("WebSocket closed before language switch handoff completed."),
-          );
-        }
-        if (rt.pendingEndSessionResolve) {
-          const resolve = rt.pendingEndSessionResolve;
-          rt.pendingEndSessionResolve = null;
-          resolve();
-        }
-      };
-    };
+    const connectSocket = (sessionId: string) =>
+      wsClient.connectSocket(sessionId, handleServerMessage);
 
     return {
       sessionId: null,
@@ -836,19 +670,9 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       hasReplayableBeat: false,
       engine,
 
-      attachBoardApi: (apiRef) => {
-        rt.boardApi = apiRef;
-        if (rt.boardApi && engine.getElements().length > 0) {
-          syncEngineToBoard(Object.values(engine.getFiles()));
-        }
-      },
-
-      setPointedElement: (el) => set({ pointedElement: el }),
-
-      setEquationMode: (mode) => {
-        engine.setEquationMode(mode);
-        set({ equationMode: mode });
-      },
+      attachBoardApi,
+      setPointedElement,
+      setEquationMode,
 
       setMicMode: (mode) => {
         writePersistedMicMode(mode);
