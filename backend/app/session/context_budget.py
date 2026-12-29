@@ -129,6 +129,13 @@ def _format_objective_with_diagrams(
             + "\n".join(f"- {m}" for m in misconceptions)
         )
 
+    exam_focus = [item.strip() for item in objective.exam_focus if item.strip()]
+    if exam_focus:
+        parts.append(
+            "### Exam Focus\n"
+            + "\n".join(f"- {item}" for item in exam_focus)
+        )
+
     return "\n\n".join(parts)
 
 

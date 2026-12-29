@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.vault.exam_models import AlignmentMode
+
 
 class DiagramDescription(BaseModel):
     diagram_id: str
@@ -37,6 +39,7 @@ class ObjectiveChunk(BaseModel):
     visual_sequence: list[str] = Field(default_factory=list)
     teaching_steps: list[TeachingStep] = Field(default_factory=list)
     misconceptions: list[str] = Field(default_factory=list)
+    exam_focus: list[str] = Field(default_factory=list)
     quiz_prompt: str
     quiz_rubric: list[str] = Field(default_factory=list)
     token_count: int = 0
@@ -81,6 +84,10 @@ class LectureIndex(BaseModel):
     diagram_count: int = 0
     warnings: list[str] = Field(default_factory=list)
     objectives: list[ObjectiveSummary] = Field(default_factory=list)
+    exam_slug: str | None = None
+    exam_title: str = ""
+    exam_alignment_mode: AlignmentMode = "none"
+    matched_exam_question_count: int = 0
 
 
 class LectureSummary(BaseModel):
@@ -91,6 +98,10 @@ class LectureSummary(BaseModel):
     diagram_count: int
     updated_at: str
     warnings: list[str] = Field(default_factory=list)
+    exam_slug: str | None = None
+    exam_title: str = ""
+    exam_alignment_mode: AlignmentMode = "none"
+    matched_exam_question_count: int = 0
 
 
 class LectureDetail(BaseModel):
