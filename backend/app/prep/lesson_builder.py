@@ -19,14 +19,14 @@ from app.prep.models import (
     PrepJobStatus,
     VisionModeChoice,
 )
-from app.prep.objective_builder import (
-    _chunk_markdown,
-    _extract_json_object,
-    build_objectives,
-    strip_think_blocks,
-)
+from app.prep.objective_builder import build_objectives
 from app.prep.quality import check_figure_grounding, check_objective_quality
 from app.prep.runner import extract_document
+from app.prep.text_utils import (
+    _chunk_markdown,
+    _extract_json_object,
+    strip_think_blocks,
+)
 from app.providers.base import VisionProvider, VisionRequest
 from app.providers.errors import VisionUnavailableError
 from app.providers.registry import ProviderRegistry
