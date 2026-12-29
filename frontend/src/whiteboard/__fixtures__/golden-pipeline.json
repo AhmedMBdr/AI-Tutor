@@ -1,0 +1,709 @@
+{
+  "lessonId": "risc_pipeline",
+  "beats": [
+    {
+      "beatId": "pipe_b1",
+      "replaceScene": false,
+      "branchStack": [],
+      "activeBranchTitle": null,
+      "warnings": [],
+      "elements": [
+        {
+          "type": "rectangle",
+          "id": "st_if",
+          "x": 80,
+          "y": 40,
+          "width": 180,
+          "height": 68,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "st_if",
+            "label": "IF: Fetch",
+            "kind": "box"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e0",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e0",
+          "type": "text",
+          "containerId": "st_if",
+          "text": "IF: Fetch",
+          "x": 84,
+          "y": 44,
+          "width": 172,
+          "height": 60,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "st_if",
+            "label": "IF: Fetch",
+            "kind": "box"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "st_id",
+          "x": 292,
+          "y": 40,
+          "width": 180,
+          "height": 68,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "st_id",
+            "label": "ID: Decode",
+            "kind": "box"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e1",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e1",
+          "type": "text",
+          "containerId": "st_id",
+          "text": "ID: Decode",
+          "x": 296,
+          "y": 44,
+          "width": 172,
+          "height": 60,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "st_id",
+            "label": "ID: Decode",
+            "kind": "box"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "st_ex",
+          "x": 504,
+          "y": 40,
+          "width": 180,
+          "height": 68,
+          "strokeColor": "#E74B4B",
+          "backgroundColor": "#FFE5DF",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "st_ex",
+            "label": "EX: Execute",
+            "kind": "box"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e2",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e2",
+          "type": "text",
+          "containerId": "st_ex",
+          "text": "EX: Execute",
+          "x": 508,
+          "y": 44,
+          "width": 172,
+          "height": 60,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "st_ex",
+            "label": "EX: Execute",
+            "kind": "box"
+          }
+        },
+        {
+          "type": "arrow",
+          "id": "edge_st_if_st_id_1",
+          "x": 260,
+          "y": 74,
+          "width": 32,
+          "height": 0,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              32,
+              0
+            ]
+          ],
+          "strokeColor": "#0C3F83",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "edge_st_if_st_id_1",
+            "label": "IF: Fetch -> ID: Decode",
+            "kind": "connector"
+          },
+          "isDeleted": false,
+          "boundElements": null
+        },
+        {
+          "type": "arrow",
+          "id": "edge_st_id_st_ex_2",
+          "x": 472,
+          "y": 74,
+          "width": 32,
+          "height": 0,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              32,
+              0
+            ]
+          ],
+          "strokeColor": "#0C3F83",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "edge_st_id_st_ex_2",
+            "label": "ID: Decode -> EX: Execute",
+            "kind": "connector"
+          },
+          "isDeleted": false,
+          "boundElements": null
+        }
+      ],
+      "files": {}
+    },
+    {
+      "beatId": "pipe_b2",
+      "replaceScene": true,
+      "branchStack": [
+        "RAW Data Hazard Forwarding"
+      ],
+      "activeBranchTitle": "RAW Data Hazard Forwarding",
+      "warnings": [],
+      "elements": [
+        {
+          "type": "rectangle",
+          "id": "fwd_alu",
+          "x": 80,
+          "y": 180,
+          "width": 180,
+          "height": 74,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "fwd_alu",
+            "label": "EX/MEM Latch\n(ALU Result)",
+            "kind": "box"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e0",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e0",
+          "type": "text",
+          "containerId": "fwd_alu",
+          "text": "EX/MEM Latch\n(ALU Result)",
+          "x": 84,
+          "y": 184,
+          "width": 172,
+          "height": 66,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "fwd_alu",
+            "label": "EX/MEM Latch\n(ALU Result)",
+            "kind": "box"
+          }
+        },
+        {
+          "type": "diamond",
+          "id": "fwd_mux",
+          "x": 460,
+          "y": 180,
+          "width": 200,
+          "height": 110,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "fwd_mux",
+            "label": "ALU Input MUX",
+            "kind": "diamond"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e1",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e1",
+          "type": "text",
+          "containerId": "fwd_mux",
+          "text": "ALU Input MUX",
+          "x": 464,
+          "y": 184,
+          "width": 192,
+          "height": 102,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "fwd_mux",
+            "label": "ALU Input MUX",
+            "kind": "diamond"
+          }
+        },
+        {
+          "type": "arrow",
+          "id": "edge_fwd_alu_fwd_mux_3",
+          "x": 260,
+          "y": 217,
+          "width": 200,
+          "height": 18,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              200,
+              18
+            ]
+          ],
+          "strokeColor": "#0C3F83",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "edge_fwd_alu_fwd_mux_3",
+            "label": "bypass path",
+            "kind": "connector"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e2",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e2",
+          "type": "text",
+          "containerId": "edge_fwd_alu_fwd_mux_3",
+          "text": "bypass path",
+          "x": 264,
+          "y": 221,
+          "width": 192,
+          "height": 10,
+          "fontSize": 13,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "edge_fwd_alu_fwd_mux_3",
+            "label": "bypass path",
+            "kind": "connector"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "fwd_note",
+          "x": 880,
+          "y": 180,
+          "width": 215,
+          "height": 68,
+          "strokeColor": "#924E00",
+          "backgroundColor": "#EFE8CF",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "fwd_note",
+            "label": "Zero bubbles needed for ALU->ALU dependency.",
+            "kind": "note"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e3",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e3",
+          "type": "text",
+          "containerId": "fwd_note",
+          "text": "Zero bubbles needed for\nALU->ALU dependency.",
+          "x": 884,
+          "y": 184,
+          "width": 207,
+          "height": 60,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "left",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "fwd_note",
+            "label": "Zero bubbles needed for ALU->ALU dependency.",
+            "kind": "note"
+          }
+        }
+      ],
+      "files": {}
+    },
+    {
+      "beatId": "pipe_b3",
+      "replaceScene": true,
+      "branchStack": [],
+      "activeBranchTitle": null,
+      "warnings": [],
+      "elements": [
+        {
+          "type": "rectangle",
+          "id": "st_if",
+          "x": 80,
+          "y": 40,
+          "width": 180,
+          "height": 68,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "st_if",
+            "label": "IF: Fetch",
+            "kind": "box"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e0",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e0",
+          "type": "text",
+          "containerId": "st_if",
+          "text": "IF: Fetch",
+          "x": 84,
+          "y": 44,
+          "width": 172,
+          "height": 60,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "st_if",
+            "label": "IF: Fetch",
+            "kind": "box"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "st_id",
+          "x": 292,
+          "y": 40,
+          "width": 180,
+          "height": 68,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "st_id",
+            "label": "ID: Decode",
+            "kind": "box"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e1",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e1",
+          "type": "text",
+          "containerId": "st_id",
+          "text": "ID: Decode",
+          "x": 296,
+          "y": 44,
+          "width": 172,
+          "height": 60,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "st_id",
+            "label": "ID: Decode",
+            "kind": "box"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "st_ex",
+          "x": 504,
+          "y": 40,
+          "width": 180,
+          "height": 68,
+          "strokeColor": "#00742B",
+          "backgroundColor": "#C2E8D2",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "st_ex",
+            "label": "EX: Execute",
+            "kind": "box"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e2",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e2",
+          "type": "text",
+          "containerId": "st_ex",
+          "text": "EX: Execute",
+          "x": 508,
+          "y": 44,
+          "width": 172,
+          "height": 60,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "st_ex",
+            "label": "EX: Execute",
+            "kind": "box"
+          }
+        },
+        {
+          "type": "arrow",
+          "id": "edge_st_if_st_id_1",
+          "x": 260,
+          "y": 74,
+          "width": 32,
+          "height": 0,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              32,
+              0
+            ]
+          ],
+          "strokeColor": "#0C3F83",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "edge_st_if_st_id_1",
+            "label": "IF: Fetch -> ID: Decode",
+            "kind": "connector"
+          },
+          "isDeleted": false,
+          "boundElements": null
+        },
+        {
+          "type": "arrow",
+          "id": "edge_st_id_st_ex_2",
+          "x": 472,
+          "y": 74,
+          "width": 32,
+          "height": 0,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              32,
+              0
+            ]
+          ],
+          "strokeColor": "#0C3F83",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "edge_st_id_st_ex_2",
+            "label": "ID: Decode -> EX: Execute",
+            "kind": "connector"
+          },
+          "isDeleted": false,
+          "boundElements": null
+        },
+        {
+          "type": "rectangle",
+          "id": "ann_st_ex_3",
+          "x": 716,
+          "y": 40,
+          "width": 211,
+          "height": 64,
+          "strokeColor": "#924E00",
+          "backgroundColor": "#EFE8CF",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "ann_st_ex_3",
+            "label": "Forwarding resolved RAW hazard",
+            "kind": "annotation"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e3",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e3",
+          "type": "text",
+          "containerId": "ann_st_ex_3",
+          "text": "Forwarding resolved RAW\nhazard",
+          "x": 720,
+          "y": 44,
+          "width": 203,
+          "height": 56,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "left",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "ann_st_ex_3",
+            "label": "Forwarding resolved RAW hazard",
+            "kind": "annotation"
+          }
+        },
+        {
+          "type": "arrow",
+          "id": "edge_ann_st_ex_3_st_ex",
+          "x": 716,
+          "y": 72,
+          "width": 32,
+          "height": 2,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              -32,
+              2
+            ]
+          ],
+          "strokeColor": "#924E00",
+          "strokeStyle": "dashed",
+          "strokeWidth": 1.5,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "edge_ann_st_ex_3_st_ex",
+            "label": "Forwarding resolved RAW hazard",
+            "kind": "connector"
+          },
+          "isDeleted": false,
+          "boundElements": null
+        }
+      ],
+      "files": {}
+    }
+  ],
+  "archivedScenes": []
+}

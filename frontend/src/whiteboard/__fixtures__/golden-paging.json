@@ -1,0 +1,2160 @@
+{
+  "lessonId": "os_paging",
+  "beats": [
+    {
+      "beatId": "paging_b1",
+      "replaceScene": false,
+      "branchStack": [],
+      "activeBranchTitle": null,
+      "warnings": [],
+      "elements": [
+        {
+          "type": "ellipse",
+          "id": "title_paging",
+          "x": 80,
+          "y": 40,
+          "width": 340,
+          "height": 82,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "title_paging",
+            "label": "Virtual -> Physical Address Translation",
+            "kind": "ellipse"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e0",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e0",
+          "type": "text",
+          "containerId": "title_paging",
+          "text": "Virtual -> Physical Address Translation",
+          "x": 84,
+          "y": 44,
+          "width": 332,
+          "height": 74,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "title_paging",
+            "label": "Virtual -> Physical Address Translation",
+            "kind": "ellipse"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "node_va",
+          "x": 80,
+          "y": 180,
+          "width": 242,
+          "height": 74,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "node_va",
+            "label": "Virtual Address\nVPN = 1 | Offset = 0x04",
+            "kind": "box"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e1",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e1",
+          "type": "text",
+          "containerId": "node_va",
+          "text": "Virtual Address\nVPN = 1 | Offset = 0x04",
+          "x": 84,
+          "y": 184,
+          "width": 234,
+          "height": 66,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "node_va",
+            "label": "Virtual Address\nVPN = 1 | Offset = 0x04",
+            "kind": "box"
+          }
+        },
+        {
+          "type": "diamond",
+          "id": "check_tlb",
+          "x": 80,
+          "y": 286,
+          "width": 200,
+          "height": 110,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "check_tlb",
+            "label": "TLB Hit?",
+            "kind": "diamond"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e2",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e2",
+          "type": "text",
+          "containerId": "check_tlb",
+          "text": "TLB Hit?",
+          "x": 84,
+          "y": 290,
+          "width": 192,
+          "height": 102,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "check_tlb",
+            "label": "TLB Hit?",
+            "kind": "diamond"
+          }
+        },
+        {
+          "type": "arrow",
+          "id": "edge_node_va_check_tlb_1",
+          "x": 201,
+          "y": 254,
+          "width": 21,
+          "height": 32,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              -21,
+              32
+            ]
+          ],
+          "strokeColor": "#0C3F83",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "edge_node_va_check_tlb_1",
+            "label": "lookup",
+            "kind": "connector"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e3",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e3",
+          "type": "text",
+          "containerId": "edge_node_va_check_tlb_1",
+          "text": "lookup",
+          "x": 205,
+          "y": 258,
+          "width": 13,
+          "height": 24,
+          "fontSize": 13,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "edge_node_va_check_tlb_1",
+            "label": "lookup",
+            "kind": "connector"
+          }
+        }
+      ],
+      "files": {}
+    },
+    {
+      "beatId": "paging_b2",
+      "replaceScene": false,
+      "branchStack": [],
+      "activeBranchTitle": null,
+      "warnings": [],
+      "elements": [
+        {
+          "type": "ellipse",
+          "id": "title_paging",
+          "x": 80,
+          "y": 40,
+          "width": 340,
+          "height": 82,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "title_paging",
+            "label": "Virtual -> Physical Address Translation",
+            "kind": "ellipse"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e0",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e0",
+          "type": "text",
+          "containerId": "title_paging",
+          "text": "Virtual -> Physical Address Translation",
+          "x": 84,
+          "y": 44,
+          "width": 332,
+          "height": 74,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "title_paging",
+            "label": "Virtual -> Physical Address Translation",
+            "kind": "ellipse"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "node_va",
+          "x": 80,
+          "y": 180,
+          "width": 242,
+          "height": 74,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "node_va",
+            "label": "Virtual Address\nVPN = 1 | Offset = 0x04",
+            "kind": "box"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e1",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e1",
+          "type": "text",
+          "containerId": "node_va",
+          "text": "Virtual Address\nVPN = 1 | Offset = 0x04",
+          "x": 84,
+          "y": 184,
+          "width": 234,
+          "height": 66,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "node_va",
+            "label": "Virtual Address\nVPN = 1 | Offset = 0x04",
+            "kind": "box"
+          }
+        },
+        {
+          "type": "diamond",
+          "id": "check_tlb",
+          "x": 80,
+          "y": 286,
+          "width": 200,
+          "height": 110,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "check_tlb",
+            "label": "TLB Hit?",
+            "kind": "diamond"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e2",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e2",
+          "type": "text",
+          "containerId": "check_tlb",
+          "text": "TLB Hit?",
+          "x": 84,
+          "y": 290,
+          "width": 192,
+          "height": 102,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "check_tlb",
+            "label": "TLB Hit?",
+            "kind": "diamond"
+          }
+        },
+        {
+          "type": "arrow",
+          "id": "edge_node_va_check_tlb_1",
+          "x": 201,
+          "y": 254,
+          "width": 21,
+          "height": 32,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              -21,
+              32
+            ]
+          ],
+          "strokeColor": "#0C3F83",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "edge_node_va_check_tlb_1",
+            "label": "lookup",
+            "kind": "connector"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e3",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e3",
+          "type": "text",
+          "containerId": "edge_node_va_check_tlb_1",
+          "text": "lookup",
+          "x": 205,
+          "y": 258,
+          "width": 13,
+          "height": 24,
+          "fontSize": 13,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "edge_node_va_check_tlb_1",
+            "label": "lookup",
+            "kind": "connector"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_h0",
+          "x": 460,
+          "y": 180,
+          "width": 110,
+          "height": 44,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#C8DBEE",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_h0",
+            "label": "pt Header VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": -1,
+            "colIndex": 0
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e4",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e4",
+          "type": "text",
+          "containerId": "pt_h0",
+          "text": "VPN",
+          "x": 464,
+          "y": 184,
+          "width": 102,
+          "height": 36,
+          "fontSize": 15,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_h0",
+            "label": "pt Header VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": -1,
+            "colIndex": 0
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_h1",
+          "x": 570,
+          "y": 180,
+          "width": 110,
+          "height": 44,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#C8DBEE",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_h1",
+            "label": "pt Header Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": -1,
+            "colIndex": 1
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e5",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e5",
+          "type": "text",
+          "containerId": "pt_h1",
+          "text": "Frame",
+          "x": 574,
+          "y": 184,
+          "width": 102,
+          "height": 36,
+          "fontSize": 15,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_h1",
+            "label": "pt Header Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": -1,
+            "colIndex": 1
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_h2",
+          "x": 680,
+          "y": 180,
+          "width": 110,
+          "height": 44,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#C8DBEE",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_h2",
+            "label": "pt Header Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": -1,
+            "colIndex": 2
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e6",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e6",
+          "type": "text",
+          "containerId": "pt_h2",
+          "text": "Valid",
+          "x": 684,
+          "y": 184,
+          "width": 102,
+          "height": 36,
+          "fontSize": 15,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_h2",
+            "label": "pt Header Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": -1,
+            "colIndex": 2
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r0_c0",
+          "x": 460,
+          "y": 224,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r0_c0",
+            "label": "pt Row 1 VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 0,
+            "colIndex": 0
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e7",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e7",
+          "type": "text",
+          "containerId": "pt_r0_c0",
+          "text": "0",
+          "x": 464,
+          "y": 228,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r0_c0",
+            "label": "pt Row 1 VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 0,
+            "colIndex": 0
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r0_c1",
+          "x": 570,
+          "y": 224,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r0_c1",
+            "label": "pt Row 1 Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 0,
+            "colIndex": 1
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e8",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e8",
+          "type": "text",
+          "containerId": "pt_r0_c1",
+          "text": "5",
+          "x": 574,
+          "y": 228,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r0_c1",
+            "label": "pt Row 1 Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 0,
+            "colIndex": 1
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r0_c2",
+          "x": 680,
+          "y": 224,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r0_c2",
+            "label": "pt Row 1 Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 0,
+            "colIndex": 2
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e9",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e9",
+          "type": "text",
+          "containerId": "pt_r0_c2",
+          "text": "1",
+          "x": 684,
+          "y": 228,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r0_c2",
+            "label": "pt Row 1 Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 0,
+            "colIndex": 2
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r1_c0",
+          "x": 460,
+          "y": 264,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r1_c0",
+            "label": "pt Row 2 VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 1,
+            "colIndex": 0
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e10",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e10",
+          "type": "text",
+          "containerId": "pt_r1_c0",
+          "text": "1",
+          "x": 464,
+          "y": 268,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r1_c0",
+            "label": "pt Row 2 VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 1,
+            "colIndex": 0
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r1_c1",
+          "x": 570,
+          "y": 264,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#BFE7FE",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r1_c1",
+            "label": "pt Row 2 Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 1,
+            "colIndex": 1
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e11",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e11",
+          "type": "text",
+          "containerId": "pt_r1_c1",
+          "text": "9",
+          "x": 574,
+          "y": 268,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r1_c1",
+            "label": "pt Row 2 Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 1,
+            "colIndex": 1
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r1_c2",
+          "x": 680,
+          "y": 264,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r1_c2",
+            "label": "pt Row 2 Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 1,
+            "colIndex": 2
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e12",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e12",
+          "type": "text",
+          "containerId": "pt_r1_c2",
+          "text": "1",
+          "x": 684,
+          "y": 268,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r1_c2",
+            "label": "pt Row 2 Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 1,
+            "colIndex": 2
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r2_c0",
+          "x": 460,
+          "y": 304,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r2_c0",
+            "label": "pt Row 3 VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 2,
+            "colIndex": 0
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e13",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e13",
+          "type": "text",
+          "containerId": "pt_r2_c0",
+          "text": "2",
+          "x": 464,
+          "y": 308,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r2_c0",
+            "label": "pt Row 3 VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 2,
+            "colIndex": 0
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r2_c1",
+          "x": 570,
+          "y": 304,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r2_c1",
+            "label": "pt Row 3 Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 2,
+            "colIndex": 1
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e14",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e14",
+          "type": "text",
+          "containerId": "pt_r2_c1",
+          "text": "-",
+          "x": 574,
+          "y": 308,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r2_c1",
+            "label": "pt Row 3 Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 2,
+            "colIndex": 1
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r2_c2",
+          "x": 680,
+          "y": 304,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r2_c2",
+            "label": "pt Row 3 Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 2,
+            "colIndex": 2
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e15",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e15",
+          "type": "text",
+          "containerId": "pt_r2_c2",
+          "text": "0",
+          "x": 684,
+          "y": 308,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r2_c2",
+            "label": "pt Row 3 Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 2,
+            "colIndex": 2
+          }
+        },
+        {
+          "type": "arrow",
+          "id": "edge_check_tlb_pt_2",
+          "x": 280,
+          "y": 341,
+          "width": 180,
+          "height": 79,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              180,
+              -79
+            ]
+          ],
+          "strokeColor": "#0C3F83",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "edge_check_tlb_pt_2",
+            "label": "miss -> walk",
+            "kind": "connector"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e16",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e16",
+          "type": "text",
+          "containerId": "edge_check_tlb_pt_2",
+          "text": "miss -> walk",
+          "x": 284,
+          "y": 345,
+          "width": 172,
+          "height": 71,
+          "fontSize": 13,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "edge_check_tlb_pt_2",
+            "label": "miss -> walk",
+            "kind": "connector"
+          }
+        }
+      ],
+      "files": {}
+    },
+    {
+      "beatId": "paging_b3",
+      "replaceScene": false,
+      "branchStack": [],
+      "activeBranchTitle": null,
+      "warnings": [],
+      "elements": [
+        {
+          "type": "ellipse",
+          "id": "title_paging",
+          "x": 80,
+          "y": 40,
+          "width": 340,
+          "height": 82,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "title_paging",
+            "label": "Virtual -> Physical Address Translation",
+            "kind": "ellipse"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e0",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e0",
+          "type": "text",
+          "containerId": "title_paging",
+          "text": "Virtual -> Physical Address Translation",
+          "x": 84,
+          "y": 44,
+          "width": 332,
+          "height": 74,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "title_paging",
+            "label": "Virtual -> Physical Address Translation",
+            "kind": "ellipse"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "node_va",
+          "x": 80,
+          "y": 180,
+          "width": 242,
+          "height": 74,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "node_va",
+            "label": "Virtual Address\nVPN = 1 | Offset = 0x04",
+            "kind": "box"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e1",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e1",
+          "type": "text",
+          "containerId": "node_va",
+          "text": "Virtual Address\nVPN = 1 | Offset = 0x04",
+          "x": 84,
+          "y": 184,
+          "width": 234,
+          "height": 66,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "node_va",
+            "label": "Virtual Address\nVPN = 1 | Offset = 0x04",
+            "kind": "box"
+          }
+        },
+        {
+          "type": "diamond",
+          "id": "check_tlb",
+          "x": 80,
+          "y": 286,
+          "width": 200,
+          "height": 110,
+          "strokeColor": "#0C3F83",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "check_tlb",
+            "label": "TLB Hit?",
+            "kind": "diamond"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e2",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e2",
+          "type": "text",
+          "containerId": "check_tlb",
+          "text": "TLB Hit?",
+          "x": 84,
+          "y": 290,
+          "width": 192,
+          "height": 102,
+          "fontSize": 16,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "check_tlb",
+            "label": "TLB Hit?",
+            "kind": "diamond"
+          }
+        },
+        {
+          "type": "arrow",
+          "id": "edge_node_va_check_tlb_1",
+          "x": 201,
+          "y": 254,
+          "width": 21,
+          "height": 32,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              -21,
+              32
+            ]
+          ],
+          "strokeColor": "#0C3F83",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "edge_node_va_check_tlb_1",
+            "label": "lookup",
+            "kind": "connector"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e3",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e3",
+          "type": "text",
+          "containerId": "edge_node_va_check_tlb_1",
+          "text": "lookup",
+          "x": 205,
+          "y": 258,
+          "width": 13,
+          "height": 24,
+          "fontSize": 13,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "edge_node_va_check_tlb_1",
+            "label": "lookup",
+            "kind": "connector"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_h0",
+          "x": 460,
+          "y": 180,
+          "width": 110,
+          "height": 44,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#C8DBEE",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_h0",
+            "label": "pt Header VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": -1,
+            "colIndex": 0
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e4",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e4",
+          "type": "text",
+          "containerId": "pt_h0",
+          "text": "VPN",
+          "x": 464,
+          "y": 184,
+          "width": 102,
+          "height": 36,
+          "fontSize": 15,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_h0",
+            "label": "pt Header VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": -1,
+            "colIndex": 0
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_h1",
+          "x": 570,
+          "y": 180,
+          "width": 110,
+          "height": 44,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#C8DBEE",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_h1",
+            "label": "pt Header Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": -1,
+            "colIndex": 1
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e5",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e5",
+          "type": "text",
+          "containerId": "pt_h1",
+          "text": "Frame",
+          "x": 574,
+          "y": 184,
+          "width": 102,
+          "height": 36,
+          "fontSize": 15,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_h1",
+            "label": "pt Header Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": -1,
+            "colIndex": 1
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_h2",
+          "x": 680,
+          "y": 180,
+          "width": 110,
+          "height": 44,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#C8DBEE",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_h2",
+            "label": "pt Header Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": -1,
+            "colIndex": 2
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e6",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e6",
+          "type": "text",
+          "containerId": "pt_h2",
+          "text": "Valid",
+          "x": 684,
+          "y": 184,
+          "width": 102,
+          "height": 36,
+          "fontSize": 15,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_h2",
+            "label": "pt Header Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": -1,
+            "colIndex": 2
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r0_c0",
+          "x": 460,
+          "y": 224,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r0_c0",
+            "label": "pt Row 1 VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 0,
+            "colIndex": 0
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e7",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e7",
+          "type": "text",
+          "containerId": "pt_r0_c0",
+          "text": "0",
+          "x": 464,
+          "y": 228,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r0_c0",
+            "label": "pt Row 1 VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 0,
+            "colIndex": 0
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r0_c1",
+          "x": 570,
+          "y": 224,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r0_c1",
+            "label": "pt Row 1 Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 0,
+            "colIndex": 1
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e8",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e8",
+          "type": "text",
+          "containerId": "pt_r0_c1",
+          "text": "5",
+          "x": 574,
+          "y": 228,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r0_c1",
+            "label": "pt Row 1 Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 0,
+            "colIndex": 1
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r0_c2",
+          "x": 680,
+          "y": 224,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r0_c2",
+            "label": "pt Row 1 Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 0,
+            "colIndex": 2
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e9",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e9",
+          "type": "text",
+          "containerId": "pt_r0_c2",
+          "text": "1",
+          "x": 684,
+          "y": 228,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r0_c2",
+            "label": "pt Row 1 Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 0,
+            "colIndex": 2
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r1_c0",
+          "x": 460,
+          "y": 264,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r1_c0",
+            "label": "pt Row 2 VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 1,
+            "colIndex": 0
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e10",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e10",
+          "type": "text",
+          "containerId": "pt_r1_c0",
+          "text": "1",
+          "x": 464,
+          "y": 268,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r1_c0",
+            "label": "pt Row 2 VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 1,
+            "colIndex": 0
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r1_c1",
+          "x": 570,
+          "y": 264,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#BFE7FE",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r1_c1",
+            "label": "pt Row 2 Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 1,
+            "colIndex": 1
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e11",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e11",
+          "type": "text",
+          "containerId": "pt_r1_c1",
+          "text": "9",
+          "x": 574,
+          "y": 268,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r1_c1",
+            "label": "pt Row 2 Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 1,
+            "colIndex": 1
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r1_c2",
+          "x": 680,
+          "y": 264,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r1_c2",
+            "label": "pt Row 2 Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 1,
+            "colIndex": 2
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e12",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e12",
+          "type": "text",
+          "containerId": "pt_r1_c2",
+          "text": "1",
+          "x": 684,
+          "y": 268,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r1_c2",
+            "label": "pt Row 2 Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 1,
+            "colIndex": 2
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r2_c0",
+          "x": 460,
+          "y": 304,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r2_c0",
+            "label": "pt Row 3 VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 2,
+            "colIndex": 0
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e13",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e13",
+          "type": "text",
+          "containerId": "pt_r2_c0",
+          "text": "2",
+          "x": 464,
+          "y": 308,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r2_c0",
+            "label": "pt Row 3 VPN",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 2,
+            "colIndex": 0
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r2_c1",
+          "x": 570,
+          "y": 304,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r2_c1",
+            "label": "pt Row 3 Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 2,
+            "colIndex": 1
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e14",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e14",
+          "type": "text",
+          "containerId": "pt_r2_c1",
+          "text": "-",
+          "x": 574,
+          "y": 308,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r2_c1",
+            "label": "pt Row 3 Frame",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 2,
+            "colIndex": 1
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "pt_r2_c2",
+          "x": 680,
+          "y": 304,
+          "width": 110,
+          "height": 40,
+          "strokeColor": "#0074BF",
+          "backgroundColor": "#D6E4F3",
+          "fillStyle": "solid",
+          "strokeWidth": 3,
+          "roughness": 0,
+          "customData": {
+            "semanticId": "pt_r2_c2",
+            "label": "pt Row 3 Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 2,
+            "colIndex": 2
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e15",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e15",
+          "type": "text",
+          "containerId": "pt_r2_c2",
+          "text": "0",
+          "x": 684,
+          "y": 308,
+          "width": 102,
+          "height": 32,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "pt_r2_c2",
+            "label": "pt Row 3 Valid",
+            "kind": "table_cell",
+            "tableId": "pt",
+            "rowIndex": 2,
+            "colIndex": 2
+          }
+        },
+        {
+          "type": "arrow",
+          "id": "edge_check_tlb_pt_2",
+          "x": 280,
+          "y": 341,
+          "width": 180,
+          "height": 79,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              180,
+              -79
+            ]
+          ],
+          "strokeColor": "#0C3F83",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "edge_check_tlb_pt_2",
+            "label": "miss -> walk",
+            "kind": "connector"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e16",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e16",
+          "type": "text",
+          "containerId": "edge_check_tlb_pt_2",
+          "text": "miss -> walk",
+          "x": 284,
+          "y": 345,
+          "width": 172,
+          "height": 71,
+          "fontSize": 13,
+          "fontFamily": 2,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "edge_check_tlb_pt_2",
+            "label": "miss -> walk",
+            "kind": "connector"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "eq_pa",
+          "x": 80,
+          "y": 620,
+          "width": 308,
+          "height": 76,
+          "strokeColor": "#8E47D2",
+          "backgroundColor": "#EDEAFB",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 0,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "eq_pa",
+            "label": "Physical Address Formula",
+            "kind": "equation"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e17",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e17",
+          "type": "text",
+          "containerId": "eq_pa",
+          "text": "Physical Address Formula\nPA = Frame × PageSize + Offset",
+          "x": 84,
+          "y": 624,
+          "width": 300,
+          "height": 68,
+          "fontSize": 15,
+          "fontFamily": 3,
+          "textAlign": "center",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "eq_pa",
+            "label": "Physical Address Formula",
+            "kind": "equation"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "code_pa",
+          "x": 880,
+          "y": 180,
+          "width": 373,
+          "height": 76,
+          "strokeColor": "#7F90AC",
+          "backgroundColor": "#F1F9F8",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 0,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "code_pa",
+            "label": "Address Calc",
+            "kind": "code"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e18",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e18",
+          "type": "text",
+          "containerId": "code_pa",
+          "text": "Address Calc\nuint32_t pa = (pte.frame << 12) | offset;",
+          "x": 884,
+          "y": 184,
+          "width": 365,
+          "height": 68,
+          "fontSize": 14,
+          "fontFamily": 3,
+          "textAlign": "left",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "code_pa",
+            "label": "Address Calc",
+            "kind": "code"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "note_offset",
+          "x": 880,
+          "y": 288,
+          "width": 223,
+          "height": 68,
+          "strokeColor": "#924E00",
+          "backgroundColor": "#EFE8CF",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "note_offset",
+            "label": "Offset bits never change during translation.",
+            "kind": "note"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e19",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e19",
+          "type": "text",
+          "containerId": "note_offset",
+          "text": "Offset bits never change\nduring translation.",
+          "x": 884,
+          "y": 292,
+          "width": 215,
+          "height": 60,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "left",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "note_offset",
+            "label": "Offset bits never change during translation.",
+            "kind": "note"
+          }
+        },
+        {
+          "type": "rectangle",
+          "id": "ann_pt_3",
+          "x": 460,
+          "y": 376,
+          "width": 195,
+          "height": 56,
+          "strokeColor": "#924E00",
+          "backgroundColor": "#EFE8CF",
+          "fillStyle": "solid",
+          "strokeWidth": 2,
+          "roughness": 1,
+          "roundness": {
+            "type": 3
+          },
+          "customData": {
+            "semanticId": "ann_pt_3",
+            "label": "VPN 1 maps to Frame 9",
+            "kind": "annotation"
+          },
+          "isDeleted": false,
+          "boundElements": [
+            {
+              "id": "e20",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "id": "e20",
+          "type": "text",
+          "containerId": "ann_pt_3",
+          "text": "VPN 1 maps to Frame 9",
+          "x": 464,
+          "y": 380,
+          "width": 187,
+          "height": 48,
+          "fontSize": 14,
+          "fontFamily": 2,
+          "textAlign": "left",
+          "strokeColor": "#050B1C",
+          "isDeleted": false,
+          "customData": {
+            "semanticId": "ann_pt_3",
+            "label": "VPN 1 maps to Frame 9",
+            "kind": "annotation"
+          }
+        },
+        {
+          "type": "arrow",
+          "id": "edge_ann_pt_3_pt",
+          "x": 655,
+          "y": 404,
+          "width": 30,
+          "height": 60,
+          "points": [
+            [
+              0,
+              0
+            ],
+            [
+              -30,
+              -60
+            ]
+          ],
+          "strokeColor": "#924E00",
+          "strokeStyle": "dashed",
+          "strokeWidth": 1.5,
+          "roughness": 1,
+          "customData": {
+            "semanticId": "edge_ann_pt_3_pt",
+            "label": "VPN 1 maps to Frame 9",
+            "kind": "connector"
+          },
+          "isDeleted": false,
+          "boundElements": null
+        }
+      ],
+      "files": {}
+    }
+  ],
+  "archivedScenes": []
+}
