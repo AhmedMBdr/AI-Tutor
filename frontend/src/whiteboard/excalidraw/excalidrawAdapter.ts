@@ -7,15 +7,22 @@ import type {
 import type {
   BoardAdapter,
   BoardRenderPayload,
+  ExportedBoardImage,
   RestoredBoard,
+  StudentBoardElement,
 } from "../boardAdapter";
 import type { SceneGraph } from "../scene/types";
 import {
   restoreBoardFromExcalidraw,
   serializeBoardToExcalidraw,
 } from "../sceneSerializer";
+import { exportBoardImage, type ImageExportDeps } from "./imageExport";
 import { sceneToElements } from "./sceneToElements";
 import { scrollIfOutsideViewport } from "./viewport";
+
+export interface ExcalidrawAdapterOptions {
+  imageExport?: ImageExportDeps;
+}
 
 interface ExcalidrawOpaquePayload {
   elements?: readonly ExcalidrawElement[];
@@ -70,10 +77,64 @@ function resolveTargetElement(target: EventTarget | null): Element | null {
   return null;
 }
 
+function hasSemanticId(el: ExcalidrawElement): boolean {
+  const cd = el.customData as { semanticId?: unknown } | undefined;
+  return typeof cd?.semanticId === "string" && cd.semanticId.length > 0;
+}
+
+function extractStudentElements(
+  elements: readonly ExcalidrawElement[],
+): StudentBoardElement[] {
+  const studentRaw = elements.filter((el) => !el.isDeleted && !hasSemanticId(el));
+  const studentIds = new Set(studentRaw.map((el) => el.id));
+  const boundTextByContainer = new Map<string, string[]>();
+
+  for (const el of studentRaw) {
+    if (el.type !== "text") {
+      continue;
+    }
+    const containerId = (el as { containerId?: string | null }).containerId;
+    if (typeof containerId === "string" && studentIds.has(containerId)) {
+      const text = (el as { text?: string }).text ?? "";
+      const existing = boundTextByContainer.get(containerId);
+      if (existing) {
+        existing.push(text);
+      } else {
+        boundTextByContainer.set(containerId, [text]);
+      }
+    }
+  }
+
+  const result: StudentBoardElement[] = [];
+  for (const el of studentRaw) {
+    if (el.type === "text") {
+      const containerId = (el as { containerId?: string | null }).containerId;
+      if (typeof containerId === "string" && containerId.length > 0) {
+        continue;
+      }
+    }
+    const text =
+      el.type === "text"
+        ? ((el as { text?: string }).text ?? "")
+        : (boundTextByContainer.get(el.id)?.join("\n") ?? "");
+    result.push({
+      id: el.id,
+      type: el.type,
+      text,
+      x: el.x,
+      y: el.y,
+      width: el.width,
+      height: el.height,
+    });
+  }
+  return result;
+}
+
 export function createExcalidrawAdapter(
   api: ExcalidrawImperativeAPI,
+  options?: ExcalidrawAdapterOptions,
 ): BoardAdapter {
-  return {
+  const adapter: BoardAdapter = {
     render(payload: BoardRenderPayload, newIds: readonly string[]): void {
       const { elements, files } = extractOpaquePayload(payload);
       if (files.length > 0 && typeof api.addFiles === "function") {
@@ -137,5 +198,29 @@ export function createExcalidrawAdapter(
       }
       return Boolean(el.closest(".excalidraw-textEditorContainer"));
     },
+
+    setDrawingMode(enabled: boolean): void {
+      if (enabled) {
+        api.updateScene({ appState: { viewModeEnabled: false } });
+      }
+      api.setActiveTool?.({ type: enabled ? "freedraw" : "selection" });
+    },
+
+    exportImage(opts?: { maxSidePx?: number }): Promise<ExportedBoardImage | null> {
+      return exportBoardImage(api, opts, options?.imageExport);
+    },
+
+    getStudentElements(): StudentBoardElement[] {
+      return extractStudentElements(api.getSceneElements?.() ?? []);
+    },
+
+    clearForQuiz(starterPayload?: BoardRenderPayload): void {
+      if (starterPayload) {
+        adapter.render(starterPayload, []);
+        return;
+      }
+      api.updateScene({ elements: [] });
+    },
   };
+  return adapter;
 }

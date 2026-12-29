@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Excalidraw } from "@excalidraw/excalidraw";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
@@ -36,6 +36,14 @@ export function applySemanticElements(
 interface ExcalidrawBoardProps {
   onApiReady?: (api: ExcalidrawImperativeAPI) => void;
   onPointerElementChange?: (pointed: PointedElement | null) => void;
+  drawingMode?: boolean;
+}
+
+function applyDrawingMode(api: ExcalidrawImperativeAPI, enabled: boolean): void {
+  if (enabled) {
+    api.updateScene({ appState: { viewModeEnabled: false } });
+  }
+  api.setActiveTool?.({ type: enabled ? "freedraw" : "selection" });
 }
 
 function samePointed(a: PointedElement | null, b: PointedElement | null): boolean {
@@ -47,8 +55,11 @@ function samePointed(a: PointedElement | null, b: PointedElement | null): boolea
 export function ExcalidrawBoard({
   onApiReady,
   onPointerElementChange,
+  drawingMode,
 }: ExcalidrawBoardProps) {
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const drawingModeRef = useRef<boolean | undefined>(drawingMode);
+  drawingModeRef.current = drawingMode;
   const selectedRef = useRef<PointedElement | null>(null);
   const hoveredRef = useRef<PointedElement | null>(null);
   const activeRef = useRef<PointedElement | null>(null);
@@ -69,10 +80,19 @@ export function ExcalidrawBoard({
   const handleApi = useCallback(
     (api: ExcalidrawImperativeAPI) => {
       apiRef.current = api;
+      if (drawingModeRef.current !== undefined) {
+        applyDrawingMode(api, drawingModeRef.current);
+      }
       onApiReady?.(api);
     },
     [onApiReady],
   );
+
+  useEffect(() => {
+    if (apiRef.current && drawingMode !== undefined) {
+      applyDrawingMode(apiRef.current, drawingMode);
+    }
+  }, [drawingMode]);
 
   const handlePointerUpdate = useCallback(
     (payload: { pointer: { x: number; y: number } }) => {
@@ -119,6 +139,7 @@ export function ExcalidrawBoard({
     <div style={{ position: "relative", width: "100%", height: "100%" }}>
       <Excalidraw
         theme="dark"
+        viewModeEnabled={drawingMode === true ? false : undefined}
         excalidrawAPI={handleApi}
         onPointerUpdate={handlePointerUpdate}
         onChange={handleChange}
