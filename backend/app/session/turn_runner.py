@@ -32,6 +32,8 @@ from app.session.orchestrator import PreparedTurnContext, SessionOrchestrator
 
 TurnEventEmitter = Callable[[dict[str, Any]], Awaitable[None]]
 
+LIVE_TURN_MAX_TOKENS: int = 1200
+
 _BEATS_ARRAY_RE = re.compile(r'"beats"\s*:\s*\[')
 
 
@@ -296,7 +298,7 @@ class TurnRunner:
         )
         request = LLMRequest(
             messages=prepared.budget_report.messages,
-            max_tokens=900,
+            max_tokens=LIVE_TURN_MAX_TOKENS,
             temperature=0.2,
             enable_thinking=False,
             response_format=response_format,

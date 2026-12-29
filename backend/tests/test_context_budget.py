@@ -230,8 +230,8 @@ def test_bilingual_system_prompt_and_utterance_intent_classifier() -> None:
     en_prompt = build_live_system_prompt("en")
     ar_prompt = build_live_system_prompt("ar-EG")
 
-    assert estimate_tokens(en_prompt) <= 650
-    assert estimate_tokens(ar_prompt) <= 650
+    assert estimate_tokens(en_prompt) <= 730
+    assert estimate_tokens(ar_prompt) <= 730
     assert "Egyptian Arabic" in ar_prompt
     assert "English" in ar_prompt
 

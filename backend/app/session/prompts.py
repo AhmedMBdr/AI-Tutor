@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from app.models.dsl import DSL_SYSTEM_PROMPT
+from app.prompts import load_prompt
 from app.models.session import (
     BranchRecord,
     InterruptionTrigger,
@@ -40,8 +40,8 @@ _BRANCH_REQUEST_RE = re.compile(
 _CONFUSION_RE = re.compile(
     r"(?:"
     r"\b(?:wait|confused|don'?t\s+understand|don'?t\s+get\s+it|didn'?t\s+get\s+it|"
-    r"not\s+clear|doesn'?t\s+make\s+sense|what\s+does|why\s+does|how\s+does|lost|huh|mean\??)\b"
-    r"|ما\s*فهمت(?:ش)?|مفهمتش|مش\s+فاهم|مش\s+واضح|استنى|يعني\s+ايه|ليه|ازاي|ممكن\s+تعيد"
+    r"not\s+clear|doesn'?t\s+make\s+sense|lost|huh)\b"
+    r"|ما\s*فهمت(?:ش)?|مفهمتش|مش\s+فاهم|مش\s+واضح|استنى|ممكن\s+تعيد"
     r")",
     re.IGNORECASE,
 )
@@ -72,8 +72,8 @@ def build_live_system_prompt(language: SessionLanguage) -> str:
             "keep CS terms, code, equations, and board labels in English."
         )
     else:
-        rule = "LANGUAGE: Speak concise, clear English in speech_text."
-    return f"{DSL_SYSTEM_PROMPT}\n\n{rule}"
+        rule = "LANGUAGE: Speak clear, simple English in speech_text."
+    return f"{load_prompt('live_system')}\n\n{rule}"
 
 
 def classify_user_utterance(
@@ -135,15 +135,42 @@ def build_turn_instruction(
         )
 
     if user_text is None:
-        steps = objective.visual_sequence
-        if 0 <= visual_step_index < len(steps):
-            lines.append(
-                f"Teach visual step {visual_step_index + 1}/{len(steps)}: {steps[visual_step_index]}"
-            )
+        wrap_up = (
+            f"All steps are done for '{objective.title}'. In 2-3 beats: recap the idea in one sentence, "
+            "warn about one common misconception, then ask the student one short question to check understanding. "
+            "Do not start the quiz."
+        )
+        if objective.teaching_steps:
+            steps = objective.teaching_steps
+            if 0 <= visual_step_index < len(steps):
+                step = steps[visual_step_index]
+                if visual_step_index == 0:
+                    prev_line = (
+                        "PREVIOUS STEP: none. This is the first step: "
+                        "give why it matters and the intuition in one beat, then draw."
+                    )
+                else:
+                    prev = steps[visual_step_index - 1]
+                    prev_line = f"PREVIOUS STEP: {prev.goal or prev.draw}"
+                lines.append(
+                    f"Step {visual_step_index + 1}/{len(steps)}.\n"
+                    f"GOAL: {step.goal}\n"
+                    f"DRAW: {step.draw}\n"
+                    f"SAY: {step.say}\n"
+                    f"{prev_line}"
+                )
+            else:
+                lines.append(wrap_up)
         else:
-            lines.append(
-                f"Wrap up objective '{objective.title}' and check understanding with a brief question."
-            )
+            visual_steps = objective.visual_sequence
+            if 0 <= visual_step_index < len(visual_steps):
+                lines.append(
+                    f"Step {visual_step_index + 1}/{len(visual_steps)}. "
+                    f"DRAW: {visual_steps[visual_step_index]}. "
+                    "Explain why this step matters before drawing it."
+                )
+            else:
+                lines.append(wrap_up)
         return "\n".join(lines)
 
     lines.append(f'Student said: "{user_text.strip()}"')
@@ -157,22 +184,31 @@ def build_turn_instruction(
         )
     elif trigger == "redraw_simpler":
         lines.append(
-            "Use replace_simplified to redraw the current diagram more simply with fewer nodes."
+            "Use replace_simplified to redraw the current idea with at most 4 nodes and plain labels. "
+            "Narrate the simpler picture."
         )
     elif trigger == "branch_request":
         lines.append(
-            "Use open_branch for the requested side topic, then draw a focused explanation on the branch canvas."
+            "Use open_branch with a short title for the requested side topic, "
+            "then explain it on the fresh branch canvas in 2-3 beats. "
+            "Do not continue the main lesson in this turn."
         )
     elif trigger == "return_from_branch":
         lines.append(
-            "The side branch was just closed and the main canvas is restored. Acknowledge briefly and continue the main lesson."
+            "The side branch is closed and the main board is restored. "
+            "In one beat, link what the branch explained to the main lesson, then continue."
         )
     elif trigger == "confusion":
         lines.append(
-            "Clarify the student's confusion directly using highlight or annotate on the relevant canvas element."
+            "The student is confused. Re-explain the most recent idea a different way: "
+            "simpler words, one analogy, and one concrete value on the board. "
+            "Highlight the related id. End by asking whether that helped."
         )
     else:
         lines.append(
-            "Answer the student's question concisely and update or highlight the whiteboard as helpful."
+            "Answer the student's question directly in 1-3 beats and tie it to the current step. "
+            "If a board id is relevant, highlight or annotate it. End by saying you will continue the lesson."
         )
+    if pointed_element is not None:
+        lines.append("Focus your answer on that element.")
     return "\n".join(lines)

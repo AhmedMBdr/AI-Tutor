@@ -65,13 +65,34 @@ def _format_objective_with_diagrams(
     diagrams: list[DiagramDescription],
 ) -> str:
     parts: list[str] = [f"## Objective {objective.number}: {objective.title}"]
+
+    prereqs = [p.strip() for p in objective.prerequisites if p.strip()]
+    if prereqs:
+        parts.append(f"Prerequisites: {', '.join(prereqs)}")
+    if objective.why_it_matters.strip():
+        parts.append(f"### Why it matters\n{objective.why_it_matters.strip()}")
+    if objective.intuition.strip():
+        parts.append(f"### Intuition\n{objective.intuition.strip()}")
     if objective.concepts_md.strip():
         parts.append(objective.concepts_md.strip())
-    if objective.code_and_equations:
-        code_block = "\n".join(c.strip() for c in objective.code_and_equations if c.strip())
-        if code_block:
-            parts.append(f"### Code & Equations\n{code_block}")
-    if objective.visual_sequence:
+    if objective.worked_example.strip():
+        parts.append(f"### Worked Example\n{objective.worked_example.strip()}")
+
+    if objective.teaching_steps:
+        step_lines: list[str] = []
+        for i, step in enumerate(objective.teaching_steps, 1):
+            segments: list[str] = []
+            if step.goal.strip():
+                segments.append(f"GOAL {step.goal.strip()}")
+            if step.draw.strip():
+                segments.append(f"DRAW {step.draw.strip()}")
+            if step.say.strip():
+                segments.append(f"SAY {step.say.strip()}")
+            if segments:
+                step_lines.append(f"{i}. {' | '.join(segments)}")
+        if step_lines:
+            parts.append("### Teaching Steps\n" + "\n".join(step_lines))
+    elif objective.visual_sequence:
         steps = "\n".join(
             f"{i}. {step.strip()}"
             for i, step in enumerate(objective.visual_sequence, 1)
@@ -79,6 +100,11 @@ def _format_objective_with_diagrams(
         )
         if steps:
             parts.append(f"### Visual Sequence\n{steps}")
+
+    if objective.code_and_equations:
+        code_block = "\n".join(c.strip() for c in objective.code_and_equations if c.strip())
+        if code_block:
+            parts.append(f"### Code & Equations\n{code_block}")
 
     ref_set = {ref.strip() for ref in objective.diagram_refs if ref.strip()}
     if ref_set:
@@ -95,6 +121,13 @@ def _format_objective_with_diagrams(
                     line += f" Links: {'; '.join(diag.relationships)}."
                 diag_lines.append(line.strip())
             parts.append("\n".join(diag_lines))
+
+    misconceptions = [m.strip() for m in objective.misconceptions if m.strip()]
+    if misconceptions:
+        parts.append(
+            "### Common Misconceptions\n"
+            + "\n".join(f"- {m}" for m in misconceptions)
+        )
 
     return "\n\n".join(parts)
 
