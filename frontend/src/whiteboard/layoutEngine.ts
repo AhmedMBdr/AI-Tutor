@@ -21,6 +21,7 @@ import type {
   ZoneName,
 } from "../types/dsl";
 import type { EquationRenderMode } from "../types/system";
+import type { BoardRenderPayload } from "./boardAdapter";
 import { renderEquation } from "./equationRenderer";
 import {
   convertSemanticSkeletons,
@@ -353,6 +354,15 @@ export class WhiteboardLayoutEngine {
 
   getFiles(): Record<string, BinaryFileData> {
     return Object.fromEntries(this.files.entries());
+  }
+
+  getRenderPayload(): BoardRenderPayload {
+    return {
+      opaque: {
+        elements: this.getElements(),
+        files: this.getFiles(),
+      },
+    };
   }
 
   getArchivedScenes(): ExcalidrawElement[][] {

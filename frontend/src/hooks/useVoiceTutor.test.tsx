@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
+import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
 vi.mock("@excalidraw/excalidraw", () => ({
   convertToExcalidrawElements: vi.fn(
@@ -27,6 +28,7 @@ import type {
   ServerWsMessage,
   SessionStateSnapshot,
 } from "../types/session";
+import { createExcalidrawAdapter } from "../whiteboard/excalidraw/excalidrawAdapter";
 import { isEditableKeyboardTarget, useVoiceTutor } from "./useVoiceTutor";
 
 class MockWebSocket implements WebSocketLike {
@@ -266,15 +268,26 @@ describe("useVoiceTutor", () => {
     await store.getState().startNewSession("os-paging", "en");
     sockets[0]!.triggerOpen();
 
+    const fakeBoardApi = {
+      addFiles: vi.fn(),
+      updateScene: vi.fn(),
+      getSceneElements: vi.fn(() => []),
+      getAppState: vi.fn(() => ({})),
+      getFiles: vi.fn(() => ({})),
+    } as unknown as ExcalidrawImperativeAPI;
+    const adapter = createExcalidrawAdapter(fakeBoardApi);
+    store.getState().attachBoard(adapter);
+
     const fake = createFakeVadController();
 
     function Harness() {
       useVoiceTutor({ store, createController: fake.createController });
       return (
-        <div>
+        <div data-testid="plain-div">
           <input aria-label="Ask the tutor" />
           <textarea aria-label="Scratchpad" />
           <div className="excalidraw-textEditorContainer">
+            <span data-testid="excalidraw-editor-child" tabIndex={0} />
             <textarea aria-label="Excalidraw editor" />
           </div>
           <div contentEditable="true" data-testid="contenteditable-node" />
@@ -284,15 +297,24 @@ describe("useVoiceTutor", () => {
 
     render(<Harness />);
 
-    const targets = [
+    const editableTargets = [
       screen.getByLabelText("Ask the tutor"),
       screen.getByLabelText("Scratchpad"),
       screen.getByLabelText("Excalidraw editor"),
       screen.getByTestId("contenteditable-node"),
     ];
+    const excalidrawEditorChild = screen.getByTestId("excalidraw-editor-child");
+    const plainDiv = screen.getByTestId("plain-div");
 
-    for (const target of targets) {
+    expect(isEditableKeyboardTarget(excalidrawEditorChild)).toBe(false);
+    expect(adapter.isEditingText(excalidrawEditorChild)).toBe(true);
+    expect(adapter.isEditingText(plainDiv)).toBe(false);
+
+    for (const target of editableTargets) {
       expect(isEditableKeyboardTarget(target)).toBe(true);
+    }
+
+    for (const target of [...editableTargets, excalidrawEditorChild]) {
       target.focus();
       const ev = new KeyboardEvent("keydown", {
         code: "Space",

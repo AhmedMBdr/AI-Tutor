@@ -155,7 +155,7 @@ export function createBeatQueue(
           break;
         }
 
-        syncEngineToBoard(layoutResult.filesToAdd, layoutResult.newElements);
+        syncEngineToBoard(layoutResult.newElements.map((el) => el.id));
         syncBranchState();
 
         if (openedBranchTitle) {

@@ -1,4 +1,3 @@
-import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { create } from "zustand";
 import { saveBoard } from "../api/boards";
 import {
@@ -20,6 +19,7 @@ import type {
   VoiceCaptureSource,
 } from "../types/session";
 import type { EquationRenderMode } from "../types/system";
+import type { BoardAdapter } from "../whiteboard/boardAdapter";
 import { WhiteboardLayoutEngine } from "../whiteboard/layoutEngine";
 import type { PointedElement } from "../whiteboard/pointerTracker";
 import { createLessonActions } from "./session/actions/lesson";
@@ -86,8 +86,9 @@ export interface SessionStoreState {
   lastError: string | null;
   hasReplayableBeat: boolean;
   engine: WhiteboardLayoutEngine;
+  board: BoardAdapter | null;
 
-  attachBoardApi: (api: ExcalidrawImperativeAPI | null) => void;
+  attachBoard: (board: BoardAdapter | null) => void;
   setPointedElement: (el: PointedElement | null) => void;
   setEquationMode: (mode: EquationRenderMode) => void;
   setMicMode: (mode: MicMode) => void;
@@ -198,8 +199,9 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       lastError: null,
       hasReplayableBeat: false,
       engine,
+      board: null,
 
-      attachBoardApi: board.attachBoardApi,
+      attachBoard: board.attachBoard,
       setPointedElement: board.setPointedElement,
       setEquationMode: board.setEquationMode,
       ...voiceActions,

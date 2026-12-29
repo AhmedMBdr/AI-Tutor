@@ -68,7 +68,7 @@ export function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   if (
     typeof el.closest === "function" &&
     el.closest(
-      ".excalidraw-textEditorContainer, [contenteditable='true'], [contenteditable=''], input, textarea, select, button, a, [role='textbox']",
+      "[contenteditable='true'], [contenteditable=''], input, textarea, select, button, a, [role='textbox']",
     )
   ) {
     return true;
@@ -275,14 +275,18 @@ export function useVoiceTutor(
       if (ev.ctrlKey || ev.altKey || ev.metaKey) {
         return;
       }
+      const board = store.getState().board;
+      const isEditingTarget = (target: EventTarget | null): boolean =>
+        isEditableKeyboardTarget(target) || Boolean(board?.isEditingText(target));
+
       const activeEl =
         typeof document !== "undefined" ? document.activeElement : null;
       if (
-        isEditableKeyboardTarget(ev.target) ||
+        isEditingTarget(ev.target) ||
         ((ev.target === window ||
           ev.target === document ||
           (typeof document !== "undefined" && ev.target === document.body)) &&
-          isEditableKeyboardTarget(activeEl))
+          isEditingTarget(activeEl))
       ) {
         return;
       }

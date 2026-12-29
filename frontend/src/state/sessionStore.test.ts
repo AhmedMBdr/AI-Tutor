@@ -31,6 +31,7 @@ import type {
   SessionHandoffMeta,
   SessionStateSnapshot,
 } from "../types/session";
+import { createExcalidrawAdapter } from "../whiteboard/excalidraw/excalidrawAdapter";
 import { WhiteboardLayoutEngine } from "../whiteboard/layoutEngine";
 import { createSessionStore, type WebSocketLike } from "./sessionStore";
 
@@ -217,7 +218,7 @@ describe("sessionStore", () => {
       },
     });
 
-    useStore.getState().attachBoardApi(board.api);
+    useStore.getState().attachBoard(createExcalidrawAdapter(board.api));
     await useStore.getState().startNewSession("os-paging", "en");
 
     expect(sockets).toHaveLength(1);
@@ -355,7 +356,7 @@ describe("sessionStore", () => {
       },
     });
 
-    useStore.getState().attachBoardApi(board.api);
+    useStore.getState().attachBoard(createExcalidrawAdapter(board.api));
     await useStore.getState().startNewSession("os-paging", "en");
     const ws = sockets[0]!;
     ws.triggerOpen();
@@ -512,7 +513,7 @@ describe("sessionStore", () => {
       },
     });
 
-    useStore.getState().attachBoardApi(board.api);
+    useStore.getState().attachBoard(createExcalidrawAdapter(board.api));
     await useStore.getState().startNewSession("os-paging", "en");
     const ws = sockets[0]!;
     ws.triggerOpen();
@@ -670,7 +671,7 @@ describe("sessionStore", () => {
       },
     });
 
-    useStore.getState().attachBoardApi(board.api);
+    useStore.getState().attachBoard(createExcalidrawAdapter(board.api));
     await useStore.getState().startNewSession("os-paging", "en");
     const ws1 = sockets[0]!;
     ws1.triggerOpen();
@@ -964,7 +965,7 @@ describe("sessionStore", () => {
       },
     });
 
-    useStore.getState().attachBoardApi(board.api);
+    useStore.getState().attachBoard(createExcalidrawAdapter(board.api));
     await useStore.getState().startNewSession("os-paging", "en");
     const ws = sockets[0]!;
     ws.triggerOpen();
@@ -1123,7 +1124,7 @@ describe("sessionStore", () => {
       },
     });
 
-    useStore.getState().attachBoardApi(board.api);
+    useStore.getState().attachBoard(createExcalidrawAdapter(board.api));
     await useStore.getState().startNewSession("os-paging", "en");
     const ws = sockets[0]!;
     ws.triggerOpen();
@@ -1354,7 +1355,7 @@ describe("sessionStore", () => {
     });
 
     expect(useStore.getState().micMode).toBe("off");
-    useStore.getState().attachBoardApi(board.api);
+    useStore.getState().attachBoard(createExcalidrawAdapter(board.api));
     await useStore.getState().startNewSession("os-paging", "en");
 
     const ws = sockets[0]!;

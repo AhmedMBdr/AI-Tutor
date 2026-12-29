@@ -1,14 +1,7 @@
-import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { EquationRenderMode } from "../../types/system";
-import {
-  scrollIfOutsideViewport,
-  type WhiteboardLayoutEngine,
-} from "../../whiteboard/layoutEngine";
+import type { BoardAdapter } from "../../whiteboard/boardAdapter";
+import type { WhiteboardLayoutEngine } from "../../whiteboard/layoutEngine";
 import type { PointedElement } from "../../whiteboard/pointerTracker";
-import {
-  restoreBoardFromExcalidraw,
-  serializeBoardToExcalidraw,
-} from "../../whiteboard/sceneSerializer";
 import type { StoreCtx } from "./runtime";
 import type { TrackItems } from "./trackItems";
 
@@ -21,45 +14,51 @@ export function createBoardSync(
   const { set, rt, engine } = ctx;
   const { pushTrackItem } = track;
 
-  const syncEngineToBoard = (
-    filesToAdd: ReturnType<WhiteboardLayoutEngine["getFiles"]>[string][] = [],
-    newElements: ReturnType<WhiteboardLayoutEngine["getElements"]> = [],
-  ) => {
-    if (!rt.boardApi) {
+  const syncEngineToBoard = (newIds: readonly string[] = []) => {
+    rt.pendingRestoreScene = null;
+    if (!rt.board) {
       return;
     }
-    if (filesToAdd.length > 0 && typeof rt.boardApi.addFiles === "function") {
-      rt.boardApi.addFiles(filesToAdd);
-    }
-    rt.boardApi.updateScene({ elements: engine.getElements() });
-    if (
-      newElements.length > 0 &&
-      typeof rt.boardApi.getAppState === "function" &&
-      typeof rt.boardApi.scrollToContent === "function"
-    ) {
-      scrollIfOutsideViewport(rt.boardApi, newElements);
-    }
+    rt.board.render(engine.getRenderPayload(), newIds);
   };
 
   const serializeCurrentBoard = (): Record<string, unknown> => {
-    const elements = rt.boardApi?.getSceneElements?.() ?? engine.getElements();
-    const appState = rt.boardApi?.getAppState?.() ?? {};
-    const files = rt.boardApi?.getFiles?.() ?? engine.getFiles();
-    return serializeBoardToExcalidraw(elements, appState, files, {
-      excludeDeleted: true,
-    }) as unknown as Record<string, unknown>;
+    if (rt.board) {
+      return rt.board.serialize({ excludeDeleted: true });
+    }
+    return {
+      type: "excalidraw",
+      version: 2,
+      source: "local-ai-tutor",
+      elements: engine.getElements().filter((el) => !el.isDeleted),
+      appState: {},
+      files: engine.getFiles(),
+    };
   };
 
   const restoreSavedBoard = (rawScene: Record<string, unknown> | null) => {
     if (!rawScene) {
+      rt.pendingRestoreScene = null;
       return;
     }
-    const restored = restoreBoardFromExcalidraw(rawScene);
+    if (!rt.board) {
+      rt.pendingRestoreScene = rawScene;
+      return;
+    }
+    rt.pendingRestoreScene = null;
+    const restored = rt.board.restore(rawScene);
+    if (!restored) {
+      return;
+    }
     engine.loadSnapshot({
-      elements: restored.elements,
-      files: restored.files,
+      elements: restored.elements as Parameters<
+        WhiteboardLayoutEngine["loadSnapshot"]
+      >[0]["elements"],
+      files: restored.files as Parameters<
+        WhiteboardLayoutEngine["loadSnapshot"]
+      >[0]["files"],
     });
-    syncEngineToBoard(Object.values(restored.files));
+    syncEngineToBoard();
   };
 
   const syncBranchState = () => {
@@ -76,7 +75,7 @@ export function createBoardSync(
       return;
     }
     const res = await engine.applyActions([{ type: "open_branch", title }]);
-    syncEngineToBoard(res.filesToAdd, res.newElements);
+    syncEngineToBoard(res.newElements.map((el) => el.id));
     syncBranchState();
     pushTrackItem({
       kind: "branch_open",
@@ -96,7 +95,7 @@ export function createBoardSync(
     }
     const closingTitle = title ?? titles[titles.length - 1]!;
     const res = await engine.applyActions([{ type: "close_branch" }]);
-    syncEngineToBoard(res.filesToAdd, res.newElements);
+    syncEngineToBoard(res.newElements.map((el) => el.id));
     syncBranchState();
     pushTrackItem({
       kind: "branch_close",
@@ -107,10 +106,18 @@ export function createBoardSync(
     return true;
   };
 
-  const attachBoardApi = (apiRef: ExcalidrawImperativeAPI | null) => {
-    rt.boardApi = apiRef;
-    if (rt.boardApi && engine.getElements().length > 0) {
-      syncEngineToBoard(Object.values(engine.getFiles()));
+  const attachBoard = (board: BoardAdapter | null) => {
+    rt.board = board;
+    set({ board });
+    if (!rt.board) {
+      return;
+    }
+    if (rt.pendingRestoreScene) {
+      const pending = rt.pendingRestoreScene;
+      rt.pendingRestoreScene = null;
+      restoreSavedBoard(pending);
+    } else if (engine.getElements().length > 0) {
+      syncEngineToBoard();
     }
   };
 
@@ -129,7 +136,7 @@ export function createBoardSync(
     syncBranchState,
     applyBranchOpenIdempotent,
     applyBranchCloseIdempotent,
-    attachBoardApi,
+    attachBoard,
     setPointedElement,
     setEquationMode,
   };

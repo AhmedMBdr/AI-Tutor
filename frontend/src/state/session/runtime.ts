@@ -1,7 +1,7 @@
-import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { TutorAudioPlayer } from "../../audio/audioPlayer";
 import type { Beat } from "../../types/dsl";
 import type { BranchRecord, SessionLanguage } from "../../types/session";
+import type { BoardAdapter } from "../../whiteboard/boardAdapter";
 import type { WhiteboardLayoutEngine } from "../../whiteboard/layoutEngine";
 import type {
   SessionStoreApiDeps,
@@ -26,7 +26,8 @@ export type WorkItem =
 
 export interface SessionRuntime {
   ws: WebSocketLike | null;
-  boardApi: ExcalidrawImperativeAPI | null;
+  board: BoardAdapter | null;
+  pendingRestoreScene: Record<string, unknown> | null;
   cancelFence: number;
   trackSeq: number;
   draining: boolean;
@@ -56,7 +57,8 @@ export interface StoreCtx {
 export function createSessionRuntime(): SessionRuntime {
   return {
     ws: null,
-    boardApi: null,
+    board: null,
+    pendingRestoreScene: null,
     cancelFence: 0,
     trackSeq: 0,
     draining: false,

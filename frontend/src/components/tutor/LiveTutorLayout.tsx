@@ -1,8 +1,10 @@
+import { useCallback } from "react";
 import type { VoiceTutorControls } from "../../hooks/useVoiceTutor";
 import { useSessionStore } from "../../state/sessionStore";
 import type { SessionLanguage } from "../../types/session";
 import type { EquationRenderMode } from "../../types/system";
 import { ExcalidrawBoard } from "../../whiteboard/ExcalidrawBoard";
+import { createExcalidrawAdapter } from "../../whiteboard/excalidraw/excalidrawAdapter";
 import { LessonSidebar } from "../LessonSidebar";
 import { TutorHeaderBar } from "./TutorHeaderBar";
 import { TutorModeBanners } from "./TutorModeBanners";
@@ -22,8 +24,15 @@ export function LiveTutorLayout({
 }: LiveTutorLayoutProps) {
   const snapshotMode = useSessionStore((s) => s.snapshot?.mode);
   const activeBranchTitle = useSessionStore((s) => s.activeBranchTitle);
-  const attachBoardApi = useSessionStore((s) => s.attachBoardApi);
+  const attachBoard = useSessionStore((s) => s.attachBoard);
   const setPointedElement = useSessionStore((s) => s.setPointedElement);
+
+  const handleApiReady = useCallback(
+    (api: Parameters<typeof createExcalidrawAdapter>[0] | null) => {
+      attachBoard(api ? createExcalidrawAdapter(api) : null);
+    },
+    [attachBoard],
+  );
 
   const inBranch = snapshotMode === "branch" || activeBranchTitle !== null;
 
@@ -57,7 +66,7 @@ export function LiveTutorLayout({
           }}
         >
           <ExcalidrawBoard
-            onApiReady={attachBoardApi}
+            onApiReady={handleApiReady}
             onPointerElementChange={setPointedElement}
           />
         </div>

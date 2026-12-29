@@ -21,7 +21,7 @@ export function useTutorSessionLifecycle() {
   const activeTurnId = useSessionStore((s) => s.activeTurnId);
   const lessonTrackLength = useSessionStore((s) => s.lessonTrack.length);
 
-  const attachBoardApi = useSessionStore((s) => s.attachBoardApi);
+  const attachBoard = useSessionStore((s) => s.attachBoard);
   const setPointedElement = useSessionStore((s) => s.setPointedElement);
   const setEquationMode = useSessionStore((s) => s.setEquationMode);
   const startNewSession = useSessionStore((s) => s.startNewSession);
@@ -38,13 +38,13 @@ export function useTutorSessionLifecycle() {
   const startedLessonKeyRef = useRef<string | null>(null);
   const autoStartedSessionIdRef = useRef<string | null>(null);
 
-  // Clean up board API & pointer state on unmount.
+  // Clean up board adapter & pointer state on unmount.
   useEffect(() => {
     return () => {
-      attachBoardApi(null);
+      attachBoard(null);
       setPointedElement(null);
     };
-  }, [attachBoardApi, setPointedElement]);
+  }, [attachBoard, setPointedElement]);
 
   // Keep equation mode synced with backend health setting.
   useEffect(() => {
