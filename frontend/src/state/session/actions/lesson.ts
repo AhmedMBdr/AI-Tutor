@@ -18,10 +18,10 @@ export type LessonActionDeps = Pick<TrackItems, "pushTrackItem"> &
   >;
 
 export function createLessonActions(
-  ctx: Pick<StoreCtx, "set" | "get" | "engine" | "audioPlayer">,
+  ctx: Pick<StoreCtx, "set" | "get" | "rt" | "engine" | "audioPlayer">,
   deps: LessonActionDeps,
 ) {
-  const { set, get, engine, audioPlayer } = ctx;
+  const { set, get, rt, engine, audioPlayer } = ctx;
   const {
     pushTrackItem,
     sendWs,
@@ -43,6 +43,10 @@ export function createLessonActions(
 
       cancelLocalTurn(true);
       audioPlayer.resume();
+      if (get().quiz !== null) {
+        rt.savedLessonBoardBeforeQuiz = null;
+        rt.board?.setDrawingMode(false);
+      }
       const boardScene = switchingObjective ? serializeCurrentBoard() : undefined;
       if (switchingObjective) {
         clearPendingRestore();
@@ -56,6 +60,7 @@ export function createLessonActions(
         status: "thinking",
         isPaused: false,
         lastError: null,
+        quiz: null,
       });
       sendWs({
         type: "START_OBJECTIVE",

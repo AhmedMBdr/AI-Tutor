@@ -8,6 +8,7 @@ import {
   resumeSession,
 } from "../api/session";
 import { TutorAudioPlayer } from "../audio/audioPlayer";
+import type { QuizUiState } from "../types/quiz";
 import type {
   LessonTrackItem,
   MicMode,
@@ -25,6 +26,7 @@ import type { PointedElement } from "../whiteboard/pointerTracker";
 import { createLessonActions } from "./session/actions/lesson";
 import { createLifecycleActions } from "./session/actions/lifecycle";
 import { createPlaybackActions } from "./session/actions/playback";
+import { createQuizActions } from "./session/actions/quiz";
 import {
   createVoiceActions,
   readPersistedMicMode,
@@ -85,6 +87,7 @@ export interface SessionStoreState {
   lastHandoff: SessionHandoffMeta | null;
   lastError: string | null;
   hasReplayableBeat: boolean;
+  quiz: QuizUiState | null;
   engine: WhiteboardLayoutEngine;
   board: BoardAdapter | null;
 
@@ -119,6 +122,18 @@ export interface SessionStoreState {
   endSession: () => Promise<void>;
   leaveSession: () => void;
   saveCurrentBoard: (filename: string) => Promise<void>;
+  startQuiz: (formatOverride?: "whiteboard_draw") => void;
+  setQuizSelectedOption: (option: string) => void;
+  setQuizTextAnswer: (text: string) => void;
+  submitQuizAnswer: (input?: {
+    selectedOption?: string;
+    textAnswer?: string;
+  }) => void;
+  submitQuizDrawing: () => Promise<void>;
+  submitVerbalWalkthrough: (walkthroughText: string) => void;
+  retryQuizItem: () => void;
+  nextQuizItem: () => void;
+  exitQuiz: () => void;
 }
 
 export function createSessionStore(deps: SessionStoreDeps = {}) {
@@ -153,10 +168,16 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
     const wsClient = createWsClient(ctx);
     const board = createBoardSync(ctx, track);
     const beatQueue = createBeatQueue(ctx, { ...track, ...wsClient, ...board });
+    const quizSlice = createQuizActions(ctx, {
+      ...beatQueue,
+      ...wsClient,
+      ...board,
+    });
     const { handleServerMessage } = createServerMessageHandler(ctx, {
       ...track,
       ...beatQueue,
       writePersistedMicMode,
+      quizHandlers: quizSlice.handlers,
     });
     const connectSocket = (sessionId: string) =>
       wsClient.connectSocket(sessionId, handleServerMessage);
@@ -198,6 +219,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       lastHandoff: null,
       lastError: null,
       hasReplayableBeat: false,
+      quiz: null,
       engine,
       board: null,
 
@@ -208,6 +230,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       ...lifecycleActions,
       ...lessonActions,
       ...playbackActions,
+      ...quizSlice.actions,
     };
   });
 }

@@ -46,6 +46,8 @@ export function createLifecycleActions(
       audioPlayer.resume();
       closeActiveSocket();
       rt.cancelledTurnIds.clear();
+      rt.savedLessonBoardBeforeQuiz = null;
+      rt.board?.setDrawingMode(false);
       clearPendingRestore();
       engine.reset();
       syncEngineToBoard();
@@ -55,6 +57,7 @@ export function createLifecycleActions(
         lessonTrack: [],
         branchStack: [],
         activeBranchTitle: null,
+        quiz: null,
         status: "idle",
         isPaused: false,
         activeVoiceCapture: null,
@@ -86,6 +89,8 @@ export function createLifecycleActions(
       audioPlayer.resume();
       closeActiveSocket();
       rt.cancelledTurnIds.clear();
+      rt.savedLessonBoardBeforeQuiz = null;
+      rt.board?.setDrawingMode(false);
       clearPendingRestore();
       engine.reset();
       set({
@@ -93,6 +98,7 @@ export function createLifecycleActions(
         currentCaption: "",
         branchStack: [],
         activeBranchTitle: null,
+        quiz: null,
         status: "idle",
         isPaused: false,
         activeVoiceCapture: null,
@@ -178,6 +184,8 @@ export function createLifecycleActions(
       audioPlayer.resume();
       closeActiveSocket();
       rt.cancelledTurnIds.clear();
+      rt.savedLessonBoardBeforeQuiz = null;
+      rt.board?.setDrawingMode(false);
       clearPendingRestore();
       engine.reset();
       syncEngineToBoard();
@@ -199,6 +207,7 @@ export function createLifecycleActions(
         lastHandoff: null,
         lastError: null,
         hasReplayableBeat: false,
+        quiz: null,
       });
     },
 

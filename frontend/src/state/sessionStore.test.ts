@@ -1523,4 +1523,279 @@ describe("sessionStore", () => {
     expect(useStore.getState().lastError).toMatch(/install/i);
     localStorage.removeItem("tutor.micMode");
   });
+
+  it("test_start_quiz_saves_board_activates_drawing_mode_and_restores_on_exit", async () => {
+    const sockets: MockWebSocket[] = [];
+    const engine = new WhiteboardLayoutEngine();
+    const savedScene = {
+      type: "excalidraw",
+      version: 2,
+      elements: [
+        {
+          id: "lesson_node",
+          type: "rectangle",
+          x: 100,
+          y: 100,
+          width: 160,
+          height: 60,
+          isDeleted: false,
+          customData: { semanticId: "lesson_node", label: "Lesson Node", kind: "box" },
+        },
+      ],
+      appState: {},
+      files: {},
+    };
+    const boardAdapter = {
+      render: vi.fn(),
+      serialize: vi.fn(() => savedScene),
+      restore: vi.fn((raw: Record<string, unknown> | string | null) =>
+        raw && typeof raw === "object"
+          ? {
+              elements: (raw as { elements?: unknown[] }).elements ?? [],
+              appState: {},
+              files: {},
+            }
+          : null,
+      ),
+      isEditingText: vi.fn(() => false),
+      setDrawingMode: vi.fn(),
+      exportImage: vi.fn(async () => ({ pngBase64: "AQID", width: 800, height: 600 })),
+      getStudentElements: vi.fn(() => []),
+      clearForQuiz: vi.fn(),
+    };
+
+    const useStore = createSessionStore({
+      engine,
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot({ mode: "objective_complete" })),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot({ mode: "objective_complete" })),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoard(boardAdapter);
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    useStore.getState().startQuiz();
+    expect(ws.sent[0]).toEqual({
+      type: "START_QUIZ",
+      board_scene: savedScene,
+      format_override: null,
+    });
+
+    ws.receive({
+      type: "QUIZ_STARTED",
+      objective_number: 1,
+      quiz_prompt: "Draw the page table lookup.",
+      items: [
+        {
+          item_id: "obj-01-wb-1",
+          format: "whiteboard_draw",
+          source: "default_whiteboard",
+          exam_question_id: null,
+          prompt: "Draw the page table lookup.",
+          options: [],
+          rubric: ["VPN", "PFN"],
+          explanation_hint: "",
+          starter_actions: [],
+        },
+      ],
+      current_index: 0,
+      vision_available: true,
+      exam_alignment_mode: "none",
+      exam_title: "",
+      lesson_board_filename: "lesson-1.excalidraw",
+    });
+
+    expect(boardAdapter.clearForQuiz).toHaveBeenCalledTimes(1);
+    expect(boardAdapter.setDrawingMode).toHaveBeenCalledWith(true);
+    expect(useStore.getState().quiz?.activeItem?.item_id).toBe("obj-01-wb-1");
+
+    useStore.getState().exitQuiz();
+    expect(boardAdapter.setDrawingMode).toHaveBeenLastCalledWith(false);
+    expect(boardAdapter.restore).toHaveBeenCalledWith(savedScene);
+    expect(useStore.getState().quiz).toBeNull();
+    expect(ws.sent[ws.sent.length - 1]).toEqual({ type: "EXIT_QUIZ" });
+  });
+
+  it("test_voice_finish_requested_auto_exports_png_and_submits", async () => {
+    const sockets: MockWebSocket[] = [];
+    const engine = new WhiteboardLayoutEngine();
+    const audioPlayer = {
+      enqueueChunk: vi.fn(),
+      markBeatAudioComplete: vi.fn(),
+      playBeatSpeech: vi.fn(async () => ({ aborted: false, usedFallback: false })),
+      replayLastBeat: vi.fn(async () => ({ aborted: false, usedFallback: false })),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      stopAll: vi.fn(),
+      setPlaybackRate: vi.fn(),
+      getPlaybackRate: vi.fn(() => 1 as const),
+      setMuted: vi.fn(),
+      isMuted: vi.fn(() => false),
+      hasReplayableBeat: vi.fn(() => false),
+    } as unknown as TutorAudioPlayer;
+
+    const studentEls = [
+      { id: "s1", type: "rectangle", text: "VPN", x: 10, y: 20, width: 100, height: 50 },
+    ];
+    const studentCanvasScene = {
+      type: "excalidraw",
+      version: 2,
+      elements: [
+        {
+          id: "s1",
+          type: "freedraw",
+          x: 10,
+          y: 20,
+          width: 100,
+          height: 50,
+          isDeleted: false,
+        },
+      ],
+      appState: {},
+      files: {},
+    };
+    const boardAdapter = {
+      render: vi.fn(),
+      serialize: vi.fn(() => studentCanvasScene),
+      restore: vi.fn(() => ({
+        elements: studentCanvasScene.elements,
+        appState: {},
+        files: {},
+      })),
+      isEditingText: vi.fn(() => false),
+      setDrawingMode: vi.fn(),
+      exportImage: vi.fn(async () => ({
+        pngBase64: "iVBORw0KGgo=",
+        width: 1024,
+        height: 512,
+      })),
+      getStudentElements: vi.fn(() => studentEls),
+      clearForQuiz: vi.fn(),
+    };
+
+    const useStore = createSessionStore({
+      engine,
+      audioPlayer,
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot({ mode: "quiz" })),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot({ mode: "quiz" })),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoard(boardAdapter);
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    ws.receive({
+      type: "QUIZ_STARTED",
+      objective_number: 1,
+      quiz_prompt: "Draw the translation flow.",
+      items: [
+        {
+          item_id: "obj-01-wb-1",
+          format: "whiteboard_draw",
+          source: "default_whiteboard",
+          exam_question_id: null,
+          prompt: "Draw the translation flow.",
+          options: [],
+          rubric: ["VPN"],
+          explanation_hint: "",
+          starter_actions: [],
+        },
+      ],
+      current_index: 0,
+      vision_available: true,
+      exam_alignment_mode: "none",
+      exam_title: "",
+      lesson_board_filename: null,
+    });
+
+    ws.receive({
+      type: "QUIZ_FINISH_REQUESTED",
+      item_id: "obj-01-wb-1",
+      transcript: "I'm done",
+      source: "voice",
+    });
+    await flushAsync();
+
+    expect(boardAdapter.exportImage).toHaveBeenCalledWith({ maxSidePx: 1024 });
+    expect(boardAdapter.getStudentElements).toHaveBeenCalledTimes(1);
+    expect(ws.sent).toContainEqual({
+      type: "SUBMIT_QUIZ",
+      item_id: "obj-01-wb-1",
+      canvas_png_b64: "iVBORw0KGgo=",
+      student_elements: studentEls,
+    });
+
+    // QUIZ_RESULT with board_actions preserves student strokes in SceneGraph.baseSnapshot and renders annotations.
+    boardAdapter.render.mockClear();
+    ws.receive({
+      type: "QUIZ_RESULT",
+      item_id: "obj-01-wb-1",
+      passed: false,
+      feedback: "Good start, add the offset path.",
+      correct_answer: null,
+      mistake_notes: ["Missing offset arrow"],
+      board_actions: [
+        { type: "add_node", id: "offset_fix", kind: "note", label: "Add Offset", zone: "right" },
+      ],
+      graded_via: "vision",
+      answering_style_notes: "",
+      hints_used: 0,
+      attempt_number: 1,
+      can_retry: true,
+      has_next_item: false,
+      next_index: null,
+    });
+    await flushAsync();
+
+    expect(useStore.getState().quiz?.lastResult?.feedback).toBe(
+      "Good start, add the offset path.",
+    );
+    expect(engine.getSceneGraph().baseSnapshot?.elements).toHaveLength(1);
+    expect(boardAdapter.render).toHaveBeenCalled();
+
+    // QUIZ_FEEDBACK_AUDIO plays immediately via dedicated synthetic quiz beatId.
+    ws.receive({
+      type: "QUIZ_FEEDBACK_AUDIO",
+      item_id: "obj-01-wb-1",
+      media_type: "audio/wav",
+      voice: "en_US-lessac-medium",
+      audio_b64: btoa("fake-wav"),
+    });
+    expect(audioPlayer.enqueueChunk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        beatId: "quiz-obj-01-wb-1-1",
+        mediaType: "audio/wav",
+      }),
+    );
+    expect(audioPlayer.markBeatAudioComplete).toHaveBeenCalledWith("quiz-obj-01-wb-1-1");
+    expect(audioPlayer.playBeatSpeech).toHaveBeenCalledWith(
+      "quiz-obj-01-wb-1-1",
+      "Good start, add the offset path.",
+      0,
+    );
+  });
 });

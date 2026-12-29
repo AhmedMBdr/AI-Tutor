@@ -20,6 +20,7 @@ export interface TutorModeBannersProps {
 
 export function TutorModeBanners({ onBackToLauncher, onResume }: TutorModeBannersProps) {
   const snapshot = useSessionStore((s) => s.snapshot);
+  const quiz = useSessionStore((s) => s.quiz);
   const activeBranchTitle = useSessionStore((s) => s.activeBranchTitle);
   const lastHandoff = useSessionStore((s) => s.lastHandoff);
   const lastError = useSessionStore((s) => s.lastError);
@@ -27,6 +28,7 @@ export function TutorModeBanners({ onBackToLauncher, onResume }: TutorModeBanner
   const clearLastError = useSessionStore((s) => s.clearLastError);
   const advanceToNextObjective = useSessionStore((s) => s.advanceToNextObjective);
   const returnFromBranch = useSessionStore((s) => s.returnFromBranch);
+  const startQuiz = useSessionStore((s) => s.startQuiz);
 
   const inBranch = snapshot?.mode === "branch" || activeBranchTitle !== null;
   const branchTitle = activeBranchTitle ?? snapshot?.active_branch?.title ?? "Side Topic";
@@ -69,7 +71,7 @@ export function TutorModeBanners({ onBackToLauncher, onResume }: TutorModeBanner
         </div>
       )}
 
-      {!inBranch && snapshot?.mode === "objective_complete" && (
+      {!inBranch && quiz === null && snapshot?.mode === "objective_complete" && (
         <div
           data-testid="objective-complete-banner"
           style={{
@@ -82,18 +84,23 @@ export function TutorModeBanners({ onBackToLauncher, onResume }: TutorModeBanner
             Objective {snapshot.current_objective_number} Complete — Board saved
           </span>
           <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-            <span
+            <button
+              type="button"
+              onClick={() => startQuiz()}
               style={{
-                fontSize: "11px",
-                padding: "1px 7px",
-                borderRadius: "999px",
-                backgroundColor: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-secondary)",
+                height: "22px",
+                padding: "0 10px",
+                borderRadius: "5px",
+                border: "none",
+                backgroundColor: "var(--accent-quiz)",
+                color: "#FFFFFF",
+                fontSize: "11.5px",
+                fontWeight: 700,
+                cursor: "pointer",
               }}
             >
-              Quiz: Phase 6
-            </span>
+              Start Quiz
+            </button>
             <button
               type="button"
               onClick={advanceToNextObjective}
