@@ -16,7 +16,12 @@ from app.models.dsl import (
     sanitize_single_beat,
     sanitize_tutor_turn,
 )
-from app.providers.base import LLMProvider, LLMRequest, LLMStreamChunk
+from app.providers.base import (
+    LLMProvider,
+    LLMRequest,
+    LLMStreamChunk,
+    json_schema_format,
+)
 from app.providers.errors import (
     ModelNotInstalledError,
     ProviderCancelledError,
@@ -31,14 +36,7 @@ _BEATS_ARRAY_RE = re.compile(r'"beats"\s*:\s*\[')
 
 
 def _tutor_turn_json_schema_format() -> dict[str, Any]:
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "tutor_turn",
-            "strict": True,
-            "schema": get_tutor_turn_json_schema(),
-        },
-    }
+    return json_schema_format("tutor_turn", get_tutor_turn_json_schema())
 
 
 class IncrementalBeatExtractor:

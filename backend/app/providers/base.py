@@ -20,6 +20,18 @@ class LLMRequest(BaseModel):
     model: str | None = None
 
 
+def json_schema_format(name: str, schema: dict[str, Any]) -> dict[str, Any]:
+    """Build an OpenAI-compatible strict json_schema response_format payload."""
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": name,
+            "strict": True,
+            "schema": schema,
+        },
+    }
+
+
 class LLMStreamChunk(BaseModel):
     text: str
     is_final: bool = False
