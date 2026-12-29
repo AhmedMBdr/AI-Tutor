@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -15,6 +16,9 @@ from app.prompts import render_prompt
 from app.providers.base import ChatMessage, LLMProvider
 from app.vault.manager import slugify
 from app.vault.models import ObjectiveChunk, TeachingStep, sync_visual_sequence
+
+if TYPE_CHECKING:
+    from app.prep.exam_aligner import ExamAlignmentPlan
 
 PREP_ENABLE_THINKING: bool = False
 MAX_EXPAND_MATERIAL_TOKENS: int = 2600
@@ -120,19 +124,62 @@ def expand_material(chunks: list[str], parts: list[int], position: int) -> str:
     return trim_to_tokens(joined, MAX_EXPAND_MATERIAL_TOKENS)
 
 
+def _exam_focus_block(
+    exam_plan: ExamAlignmentPlan | None,
+    *,
+    objective_number: int | None = None,
+    objective_text: str = "",
+    max_tokens: int = 200,
+) -> str:
+    if exam_plan is None or exam_plan.alignment_mode != "matched_questions":
+        return ""
+    from app.prep.exam_aligner import _format_cue_focus, _sanitize_focus_text
+
+    lines: list[str] = []
+    if objective_number is None:
+        lines.extend(_sanitize_focus_text(n) for n in exam_plan.lecture_focus_notes)
+        for cue in exam_plan.matched_cues:
+            topic, focus = _sanitize_focus_text(cue.target_topic), _format_cue_focus(cue)
+            lines.append(
+                f"{topic}: {focus}" if (topic and focus and topic.lower() not in focus.lower()) else focus
+            )
+    else:
+        matched = [c for c in exam_plan.matched_cues if c.target_objective_number == objective_number]
+        if not matched and objective_text:
+            obj_words = set(re.findall(r"[a-z0-9]{3,}", objective_text.lower()))
+            matched = [
+                c for c in exam_plan.matched_cues
+                if obj_words & set(re.findall(r"[a-z0-9]{3,}", f"{c.target_topic} {c.teaching_emphasis} {c.distractor_trap}".lower()))
+            ]
+        lines.extend(_format_cue_focus(c) for c in matched)
+        if not lines:
+            lines.extend(_sanitize_focus_text(n) for n in exam_plan.lecture_focus_notes[:2])
+
+    unique = list(dict.fromkeys(line for line in lines if line))
+    body = trim_to_tokens("\n".join(f"- {line}" for line in unique), max_tokens) if unique else ""
+    if not body:
+        return ""
+    return f"EXAM FOCUS (emphasize these tested concepts and traps; never mention exam answers):\n{body}"
+
+
 async def build_outline(
     chunks: list[str],
     *,
     lecture_title: str,
     llm_provider: LLMProvider,
+    exam_plan: ExamAlignmentPlan | None = None,
 ) -> LessonOutline:
     system_prompt = render_prompt(
         "prep_outline", min_objectives=3 if len(chunks) == 1 else 1, max_objectives=8
     )
     digests = "\n\n".join(f"[Part {i}]\n{chunk_digest(c)}" for i, c in enumerate(chunks, 1))
+    user_content = f"LECTURE: {lecture_title}\n\nPART DIGESTS:\n{digests}"
+    focus_block = _exam_focus_block(exam_plan)
+    if focus_block:
+        user_content = f"{user_content}\n\n{focus_block}"
     messages = [
         ChatMessage(role="system", content=system_prompt),
-        ChatMessage(role="user", content=f"LECTURE: {lecture_title}\n\nPART DIGESTS:\n{digests}"),
+        ChatMessage(role="user", content=user_content),
     ]
     return await complete_structured(
         llm_provider,
@@ -156,6 +203,7 @@ async def expand_objective(
     lecture_title: str,
     llm_provider: LLMProvider,
     max_objective_tokens: int,
+    exam_plan: ExamAlignmentPlan | None = None,
 ) -> ObjectiveChunk:
     system_prompt = render_prompt("prep_objective", max_tokens=max_objective_tokens)
     material = expand_material(chunks, item.parts, number)
@@ -167,6 +215,13 @@ async def expand_objective(
         f"PREREQUISITES FROM OUTLINE: {', '.join(item.prerequisites) or 'none'}\n\n"
         f"MATERIAL:\n{material}"
     )
+    focus_block = _exam_focus_block(
+        exam_plan,
+        objective_number=number,
+        objective_text=f"{item.title} {item.goal}",
+    )
+    if focus_block:
+        user_prompt = f"{user_prompt}\n\n{focus_block}"
     raw = await complete_structured(
         llm_provider,
         [ChatMessage(role="system", content=system_prompt), ChatMessage(role="user", content=user_prompt)],
@@ -211,9 +266,15 @@ async def build_objectives(
     llm_provider: LLMProvider,
     max_chunk_tokens: int = 2600,
     max_objective_tokens: int = MAX_OBJECTIVE_TOKENS,
+    exam_plan: ExamAlignmentPlan | None = None,
 ) -> list[ObjectiveChunk]:
     chunks = _chunk_markdown(grounded_markdown, max_chunk_tokens)
-    outline = await build_outline(chunks, lecture_title=lecture_title, llm_provider=llm_provider)
+    outline = await build_outline(
+        chunks,
+        lecture_title=lecture_title,
+        llm_provider=llm_provider,
+        exam_plan=exam_plan,
+    )
     total = len(outline.objectives)
     already_taught: list[str] = []
     used_slugs: set[str] = set()
@@ -229,6 +290,7 @@ async def build_objectives(
             lecture_title=lecture_title,
             llm_provider=llm_provider,
             max_objective_tokens=max_objective_tokens,
+            exam_plan=exam_plan,
         )
         base_slug = obj.slug or slugify(obj.title)
         unique_slug, suffix = base_slug, 2
