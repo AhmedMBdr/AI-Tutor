@@ -18,7 +18,9 @@ from app.session.quiz_manager import GradedVia, NeedsVerbalFallback, QuizGradeRe
 from app.vault.exam_models import QuizItem
 from app.vault.models import ObjectiveChunk
 
-_OPTION_LETTER_RE = re.compile(r"^\s*(?:option\s+)?[\(\[]?([A-Ea-e])[\)\]\.:\-]?(?:\s+.*)?$", re.IGNORECASE)
+_OPTION_LETTER_RE = re.compile(
+    r"^\s*(?:option\s+([A-E])(?:\b.*)?|[\(\[]?([A-E])(?:[\)\]\.:\-](?:\s+.*)?|\s*))$", re.IGNORECASE
+)
 _MAX_BOARD_ANNOTATIONS = 4
 _MAX_CONCEPT_CHARS = 1200
 _T = TypeVar("_T", bound=BaseModel)
@@ -106,7 +108,7 @@ def _normalize_mcq_choice(raw: str | None, item: QuizItem) -> str:
         if lowered in (label.lower(), opt.text.strip().lower()):
             return label
     if match := _OPTION_LETTER_RE.match(cleaned):
-        letter = match.group(1).upper()
+        letter = (match.group(1) or match.group(2)).upper()
         if not item.options or any(o.label.strip().upper() == letter for o in item.options) or len(cleaned) <= 3:
             return letter
     return cleaned.upper() if len(cleaned) == 1 else cleaned
@@ -197,13 +199,16 @@ def _parse_vision_grade(raw_text: str) -> tuple[bool, str, list[str], list[dict[
     feedback = str(data.get("feedback") or "").strip() or (
         "Good work on your diagram." if passed else "Review the rubric points and refine your drawing."
     )
-    raw_mistakes = data.get("mistake_notes") or []
-    mistakes = [str(m).strip() for m in ([raw_mistakes] if isinstance(raw_mistakes, str) else raw_mistakes) if str(m).strip()]
+    raw_mistakes = data.get("mistake_notes")
+    mistake_list = raw_mistakes if isinstance(raw_mistakes, list) else ([raw_mistakes] if isinstance(raw_mistakes, str) else [])
+    mistakes = [str(m).strip() for m in mistake_list if str(m).strip()]
+    raw_anns = data.get("board_annotations")
+    ann_list = raw_anns if isinstance(raw_anns, list) else ([raw_anns] if isinstance(raw_anns, (dict, str)) else [])
     annotations = [
         {"target_label": str(e.get("target_label") or e.get("target") or "").strip(), "note": note}
         if isinstance(e, dict) and (note := str(e.get("note") or e.get("text") or "").strip())
         else {"target_label": "", "note": e.strip()}
-        for e in (data.get("board_annotations") or [])
+        for e in ann_list
         if (isinstance(e, dict) and str(e.get("note") or e.get("text") or "").strip()) or (isinstance(e, str) and e.strip())
     ]
     return passed, feedback, mistakes, annotations, str(data.get("answering_style_notes") or "").strip()

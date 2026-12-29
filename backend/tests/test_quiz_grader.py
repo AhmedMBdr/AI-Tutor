@@ -344,7 +344,35 @@ def test_grade_mcq_exact_match_and_wrong_distractor_explanation() -> None:
     assert "B" in fallback_res.answering_style_notes
     assert "A" in fallback_res.answering_style_notes
 
-    # 4. Keyless MCQ (no correct_answer in exam) grades via text_rubric
+    # 4. Multi-word text starting with "A " must NOT falsely normalize to option "A"
+    timer_item = QuizItem(
+        item_id="obj-01-q-timer",
+        format="mcq",
+        source="exam_matched",
+        prompt="Which component acts as the command interpreter?",
+        options=[
+            ExamOption(label="A", text="Shell"),
+            ExamOption(label="B", text="A hardware timer."),
+        ],
+        correct_answer="A",
+        explanation_hint="The shell interprets commands.",
+    )
+    llm_timer = FakeLLM([ProviderUnavailableError("skip")])
+    timer_res = asyncio.run(
+        grade_quiz_submission(
+            item=timer_item,
+            objective=obj,
+            language="en",
+            llm_provider=llm_timer,
+            vision_provider=None,
+            selected_option="A hardware timer",
+        )
+    )
+    assert isinstance(timer_res, QuizGradeResult)
+    assert timer_res.passed is False
+    assert timer_res.graded_via == "answer_key"
+
+    # 5. Keyless MCQ (no correct_answer in exam) grades via text_rubric
     keyless_item = _sample_mcq_item(correct_answer="")
     llm_keyless = FakeLLM(
         [
@@ -559,6 +587,93 @@ def test_grade_whiteboard_draw_vision_unavailable_triggers_verbal_fallback() -> 
     assert step2.board_actions[0]["zone"] == "bottom"
     _assert_valid_dsl_actions(step2.board_actions)
     assert len(llm.requests) == 1
+
+
+def test_parse_vision_grade_handles_single_object_string_and_scalar_fields() -> None:
+    obj = _sample_objective(1)
+    item = QuizItem(
+        item_id="obj-01-wb-malformed",
+        format="whiteboard_draw",
+        source="default_whiteboard",
+        prompt=obj.quiz_prompt,
+        rubric=obj.quiz_rubric,
+        starter_actions=[],
+    )
+    # 1. Single dict for board_annotations + scalar mistake_notes
+    single_obj_json = json.dumps(
+        {
+            "passed": False,
+            "feedback": "Add an arrow from Shell to Kernel.",
+            "mistake_notes": 123,
+            "board_annotations": {"target_label": "Shell", "note": "Add arrow to Kernel"},
+            "answering_style_notes": "Omits arrows",
+        }
+    )
+    res1 = asyncio.run(
+        grade_quiz_submission(
+            item=item,
+            objective=obj,
+            language="en",
+            llm_provider=FakeLLM([]),
+            vision_provider=FakeVision([single_obj_json]),
+            canvas_png_bytes=b"\x89PNG\r\n\x1a\nfake",
+        )
+    )
+    assert isinstance(res1, QuizGradeResult)
+    assert res1.passed is False
+    assert res1.mistake_notes == []
+    assert len(res1.board_actions) == 1
+    assert "Add arrow to Kernel" in res1.board_actions[0]["label"]
+    _assert_valid_dsl_actions(res1.board_actions)
+
+    # 2. String board_annotations (must produce 1 note, not per-character notes) + bool scalar
+    str_ann_json = json.dumps(
+        {
+            "passed": False,
+            "feedback": "Label the kernel box.",
+            "mistake_notes": "Missing label",
+            "board_annotations": "Label Kernel box",
+            "answering_style_notes": "",
+        }
+    )
+    res2 = asyncio.run(
+        grade_quiz_submission(
+            item=item,
+            objective=obj,
+            language="en",
+            llm_provider=FakeLLM([]),
+            vision_provider=FakeVision([str_ann_json]),
+            canvas_png_bytes=b"\x89PNG\r\n\x1a\nfake",
+        )
+    )
+    assert isinstance(res2, QuizGradeResult)
+    assert len(res2.board_actions) == 1
+    assert res2.board_actions[0]["label"] == "Label Kernel box"
+
+    # 3. Non-iterable scalar board_annotations (true / 0) must not crash
+    scalar_json = json.dumps(
+        {
+            "passed": True,
+            "feedback": "Looks complete.",
+            "mistake_notes": True,
+            "board_annotations": True,
+            "answering_style_notes": "",
+        }
+    )
+    res3 = asyncio.run(
+        grade_quiz_submission(
+            item=item,
+            objective=obj,
+            language="en",
+            llm_provider=FakeLLM([]),
+            vision_provider=FakeVision([scalar_json]),
+            canvas_png_bytes=b"\x89PNG\r\n\x1a\nfake",
+        )
+    )
+    assert isinstance(res3, QuizGradeResult)
+    assert res3.passed is True
+    assert res3.mistake_notes == []
+    assert res3.board_actions == []
 
 
 def test_structured_response_schemas_are_strict_and_all_required() -> None:
