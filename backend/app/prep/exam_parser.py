@@ -4,7 +4,7 @@ from collections import Counter
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from app.prep.structured_llm import complete_structured
 from app.prep.text_utils import _chunk_markdown
@@ -28,7 +28,10 @@ _ANSWER_KEY_HEADER_RE = re.compile(r"(?i)^(?:#+\s*)?(?:\*{1,2})?(?:answer\s*key|
 _ANSWER_KEY_STANDALONE_RE = re.compile(
     r"(?i)^(?:#+\s*)?(?:\*{1,2})?(?:answer\s*key|answers|solutions)(?:\s*[:\-–—]|\*{1,2})?(?:\s*\([^)]*\))?\s*$"
 )
-_MCQ_KEY_RE = re.compile(r"(?<!\w)(?:Q\.?\s*)?(\d{1,3})\s*(?:[.):\-]|\|)\s*([A-E])(?![a-zA-Z0-9])")
+_MCQ_KEY_RE = re.compile(
+    r"(?<!\w)(?:Q\.?\s*)?(\d{1,3})\s*(?:[.):\-]|\|)\s*([A-E])"
+    r"(?=\s*(?:$|\||[,;])|\s+(?:Q\.?\s*)?\d{1,3}\s*(?:[.):\-]|\|)\s*[A-E](?![a-zA-Z0-9]))"
+)
 _LINE_KEY_RE = re.compile(r"^\s*(?:Q\.?\s*)?(\d{1,3})\s*[.):\-]\s*(.+)$")
 _MD_HEADING_RE = re.compile(r"^#{1,4}\s+(.+?)\s*#*$")
 _SECTION_HEADER_RE = re.compile(r"(?i)^(?:\*{1,2})?((?:Chapter|Unit|Module|Section|Part)\s+\d+.*?)(?:\*{1,2})?$")
@@ -63,25 +66,25 @@ class _RawExamOption(_StrictModel):
 
 
 class _RawExamQuestion(_StrictModel):
-    number: int = 0
-    section_hint: str = ""
-    question_type: QuizFormat = "short_answer"
+    number: int
+    section_hint: str
+    question_type: QuizFormat
     stem: str
-    options: list[_RawExamOption] = Field(default_factory=list)
-    correct_answer: str = ""
-    explanation_hint: str = ""
-    topic_tags: list[str] = Field(default_factory=list)
+    options: list[_RawExamOption]
+    correct_answer: str
+    explanation_hint: str
+    topic_tags: list[str]
 
 
 class _RawExamParseResult(_StrictModel):
-    questions: list[_RawExamQuestion] = Field(default_factory=list)
+    questions: list[_RawExamQuestion]
 
 
 class _RawExamStyle(_StrictModel):
-    difficulty: Literal["recall", "conceptual", "applied", "mixed"] = "conceptual"
-    phrasing_style: str = ""
-    distractor_style: str = ""
-    style_summary: str = ""
+    difficulty: Literal["recall", "conceptual", "applied", "mixed"]
+    phrasing_style: str
+    distractor_style: str
+    style_summary: str
 
 
 def _strip_running_noise(lines: list[str]) -> list[str]:

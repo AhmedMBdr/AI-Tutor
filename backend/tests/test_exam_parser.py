@@ -397,3 +397,62 @@ async def test_unstructured_large_exam_chunks_llm_parse_within_2400_tokens() -> 
         user_msg = req.messages[-1].content
         assert estimate_tokens(user_msg) <= 2600
     assert len(questions) == 1
+
+
+def test_structured_llm_schemas_require_all_properties() -> None:
+    from pydantic import ValidationError
+
+    from app.prep.exam_parser import (
+        _RawExamOption,
+        _RawExamParseResult,
+        _RawExamQuestion,
+        _RawExamStyle,
+    )
+
+    for model_cls in (
+        _RawExamOption,
+        _RawExamQuestion,
+        _RawExamParseResult,
+        _RawExamStyle,
+    ):
+        schema = model_cls.model_json_schema()
+        assert schema.get("additionalProperties") is False
+        assert set(schema.get("required", [])) == set(schema["properties"])
+        for def_schema in schema.get("$defs", {}).values():
+            if "properties" in def_schema:
+                assert def_schema.get("additionalProperties") is False
+                assert set(def_schema.get("required", [])) == set(def_schema["properties"])
+
+    with pytest.raises(ValidationError):
+        _RawExamStyle.model_validate({})
+
+
+def test_short_answer_keys_starting_with_a_to_e_are_not_truncated() -> None:
+    markdown = """
+## Concurrency & Memory
+1. What is a deadlock?
+2. Why are B-trees used in filesystems?
+3. When do C++ templates instantiate?
+4. Why use multi-level paging?
+5. Which letter is the correct MCQ choice?
+A) Alpha
+B) Beta
+C) Gamma
+D) Delta
+
+## Answers
+1. A deadlock occurs when processes wait cyclically.
+2. B-trees keep keys sorted in balanced multi-way nodes.
+3. C++ templates instantiate at compile time.
+4. A 2-level page table reduces memory overhead.
+5. D
+""".strip()
+
+    questions, _warnings = parse_exam_deterministically(markdown)
+
+    assert len(questions) == 5
+    assert questions[0].correct_answer == "A deadlock occurs when processes wait cyclically."
+    assert questions[1].correct_answer == "B-trees keep keys sorted in balanced multi-way nodes."
+    assert questions[2].correct_answer == "C++ templates instantiate at compile time."
+    assert questions[3].correct_answer == "A 2-level page table reduces memory overhead."
+    assert questions[4].correct_answer == "D"
