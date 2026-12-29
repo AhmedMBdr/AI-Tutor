@@ -38,6 +38,7 @@ from app.session.prompts import (
     build_turn_instruction,
     classify_user_utterance,
 )
+from app.session.quiz_manager import QuizManager
 from app.vault.manager import (
     VaultManager,
     VaultNotFoundError,
@@ -118,6 +119,7 @@ class SessionOrchestrator:
         self.last_handoff_filename: str | None = last_handoff_filename
         self.last_board_filename: str | None = last_board_filename
         self.restored_board_scene: dict[str, Any] | None = restored_board_scene
+        self.quiz_manager = QuizManager(vault, lecture.index.slug)
         self._handoff_seq: int = 0
         self._board_seq: int = 0
 
@@ -170,12 +172,19 @@ class SessionOrchestrator:
             last_prompt_tokens=self.last_prompt_tokens,
             last_handoff_filename=self.last_handoff_filename,
             last_board_filename=self.last_board_filename,
+            active_quiz_item_id=(q.item_id if self.mode == "quiz" and (q := self.quiz_manager.current_item()) else None),
             restored_board_scene=self.restored_board_scene,
             objectives=list(self.lecture.index.objectives),
         )
 
     def sync_board_summary(self, board_summary: str) -> None:
         self.board_summary = board_summary.strip()
+
+    def save_board_for_quiz(self, board_scene: dict[str, Any] | None) -> str | None:
+        return None if not isinstance(board_scene, dict) else self._save_board_scene(board_scene, objective_number=self.current_objective.number)
+
+    def log_quiz_event(self, event_name: str, **fields: Any) -> None:
+        self._log_event(event_name, **fields)
 
     def _save_board_scene(
         self,
@@ -447,6 +456,7 @@ class SessionOrchestrator:
             active_branch=self.active_branch,
             pointed_element=pointed_element,
             language=self.language,
+            quiz_prompt=(q.prompt if (q := self.quiz_manager.current_item()) else None),
         )
         report, handoff_meta = self._assemble_with_auto_handoff(
             turn_instruction=instruction,

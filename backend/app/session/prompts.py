@@ -112,6 +112,7 @@ def build_turn_instruction(
     active_branch: BranchRecord | None = None,
     pointed_element: PointedContext | None = None,
     language: SessionLanguage = "en",
+    quiz_prompt: str | None = None,
 ) -> str:
     ids_line = (
         f"Existing canvas IDs: {', '.join(active_canvas_ids)}. "
@@ -175,8 +176,12 @@ def build_turn_instruction(
 
     lines.append(f'Student said: "{user_text.strip()}"')
     if trigger == "quiz_hint":
+        active_prompt = (quiz_prompt or objective.quiz_prompt).strip()
+        if active_prompt:
+            lines.append(f'Active quiz question: "{active_prompt}"')
         lines.append(
-            "Give one short Socratic hint nudging the student toward the next step without revealing the full answer."
+            "Give one short Socratic hint nudging the student toward the next step "
+            "without revealing the full answer. NEVER reveal the correct answer, option letter, or final solution."
         )
     elif trigger == "quiz_finish":
         lines.append(

@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
+from app.api.ws_quiz_handlers import QuizWsHandlers
 from app.models.session import HandoffReason, PointedContext
 from app.providers.errors import ModelNotInstalledError, ProviderUnavailableError
 from app.providers.registry import ProviderRegistry
@@ -60,6 +61,14 @@ class SessionSocketHandler:
         )
         self._active_voice_task: asyncio.Task[None] | None = None
         self._active_voice_cancel: asyncio.Event | None = None
+        self.quiz = QuizWsHandlers(
+            orchestrator,
+            providers,
+            self.safe_send,
+            self._cancel_active_work,
+            self._send_error,
+            self._send_session_state,
+        )
         self._dispatch: dict[str, Callable[[dict[str, Any]], Awaitable[None]]] = {
             "CANCEL_TURN": self.on_cancel_turn,
             "COMMITTED_BOARD_SYNC": self.on_committed_board_sync,
@@ -68,8 +77,11 @@ class SessionSocketHandler:
             "USER_TEXT": self.on_user_text,
             "USER_VOICE_AUDIO": self.on_user_voice_audio,
             "RETURN_FROM_BRANCH": self.on_return_from_branch,
-            "START_QUIZ": self.on_start_quiz,
-            "SUBMIT_QUIZ": self.on_submit_quiz,
+            "START_QUIZ": self.quiz.on_start_quiz,
+            "SUBMIT_QUIZ": self.quiz.on_submit_quiz,
+            "RETRY_QUIZ_ITEM": self.quiz.on_retry_quiz_item,
+            "NEXT_QUIZ_ITEM": self.quiz.on_next_quiz_item,
+            "EXIT_QUIZ": self.quiz.on_exit_quiz,
             "END_SESSION": self.on_end_session,
         }
 
@@ -171,6 +183,9 @@ class SessionSocketHandler:
             ):
                 return
 
+            if await self.quiz.maybe_intercept_quiz_utterance(transcript, source="voice"):
+                return
+
             prepared = self.orchestrator.prepare_user_turn(
                 transcript,
                 pointed_element=pointed,
@@ -221,6 +236,8 @@ class SessionSocketHandler:
         text = raw_msg.get("text")
         if not isinstance(text, str) or not text.strip():
             await self._send_error("empty_message", "USER_TEXT requires non-empty text.")
+            return
+        if await self.quiz.maybe_intercept_quiz_utterance(text.strip(), source="text"):
             return
         pointed = _parse_pointed_element(raw_msg.get("pointed_element"))
         prepared = self.orchestrator.prepare_user_turn(
@@ -273,26 +290,6 @@ class SessionSocketHandler:
                 }
             )
         await self._send_session_state()
-
-    async def on_start_quiz(self, raw_msg: dict[str, Any]) -> None:
-        await self._cancel_active_work()
-        await self.safe_send(
-            {
-                "type": "QUIZ_STARTED",
-                "objective_number": self.orchestrator.current_objective.number,
-                "quiz_prompt": self.orchestrator.current_objective.quiz_prompt,
-            }
-        )
-
-    async def on_submit_quiz(self, raw_msg: dict[str, Any]) -> None:
-        await self.safe_send(
-            {
-                "type": "QUIZ_RESULT",
-                "passed": False,
-                "feedback": "Interactive whiteboard quiz grading is enabled in Phase 6.",
-                "recoverable": True,
-            }
-        )
 
     async def on_end_session(self, raw_msg: dict[str, Any]) -> None:
         await self._cancel_active_work()
