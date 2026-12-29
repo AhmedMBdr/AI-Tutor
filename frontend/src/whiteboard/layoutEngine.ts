@@ -28,6 +28,23 @@ import {
   type ConvertElementsFn,
   type SemanticElementSkeleton,
 } from "./semanticElements";
+import { computeNodeDimensions } from "./layout/nodeSizing";
+import {
+  advanceZoneCursor,
+  boxesOverlap,
+  closestEdgeMidpoints,
+  createInitialZoneCursors,
+  findCollidingNode,
+  getPreferredOrigin,
+  HEADER_START_Y,
+  inferZoneFromBbox,
+  MIN_ELEMENT_GAP,
+  pickAutoZone,
+  placeNonOverlapping,
+  ZONE_X,
+  type BoundingBox,
+  type ZoneCursors,
+} from "./layout/zoneGrid";
 import {
   DARK_MODE_LOGICAL_PALETTE,
   FONT_FAMILY_SANS,
@@ -35,14 +52,7 @@ import {
   getNodeStyle,
 } from "./themePalette";
 
-export const MIN_ELEMENT_GAP = 32;
-
-export interface BoundingBox {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+export { MIN_ELEMENT_GAP, boxesOverlap, type BoundingBox };
 
 export interface PlacedNode {
   semanticId: string;
@@ -70,16 +80,6 @@ export interface WhiteboardLayoutEngineOptions {
   svgLoader?: () => Promise<typeof import("./equationSvg")>;
 }
 
-interface ZoneCursors {
-  headerX: number;
-  headerY: number;
-  leftY: number;
-  centerY: number;
-  rightY: number;
-  bottomX: number;
-  bottomY: number;
-}
-
 interface BranchSnapshot {
   title: string;
   nodes: Map<string, PlacedNode>;
@@ -89,42 +89,8 @@ interface BranchSnapshot {
   seq: number;
 }
 
-const ZONE_X: Record<ZoneName, number> = {
-  header: 80,
-  left: 80,
-  center: 460,
-  right: 880,
-  bottom: 80,
-};
-
-const HEADER_START_Y = 40;
-const COLUMN_START_Y = 180;
-const BOTTOM_MIN_Y = 620;
-const HORIZONTAL_MAX_X = 1240;
-
-function createInitialZoneCursors(): ZoneCursors {
-  return {
-    headerX: ZONE_X.header,
-    headerY: HEADER_START_Y,
-    leftY: COLUMN_START_Y,
-    centerY: COLUMN_START_Y,
-    rightY: COLUMN_START_Y,
-    bottomX: ZONE_X.bottom,
-    bottomY: BOTTOM_MIN_Y,
-  };
-}
-
 function deepClone<T>(value: T): T {
   return structuredClone(value);
-}
-
-export function boxesOverlap(a: BoundingBox, b: BoundingBox, minGap = 0): boolean {
-  return (
-    a.x < b.x + b.width + minGap &&
-    a.x + a.width + minGap > b.x &&
-    a.y < b.y + b.height + minGap &&
-    a.y + a.height + minGap > b.y
-  );
 }
 
 function getElementBounds(el: ExcalidrawElement): BoundingBox {
@@ -195,126 +161,6 @@ export function scrollIfOutsideViewport(
 
   api.scrollToContent(newElements, { fitToContent: false, animate: true });
   return true;
-}
-
-function wrapText(text: string, maxCharsPerLine: number): string[] {
-  const result: string[] = [];
-  for (const rawLine of text.split(/\r?\n/)) {
-    if (rawLine.length <= maxCharsPerLine) {
-      result.push(rawLine);
-      continue;
-    }
-    const words = rawLine.split(/\s+/);
-    let current = "";
-    for (const word of words) {
-      if (!current) {
-        current = word;
-      } else if (current.length + 1 + word.length <= maxCharsPerLine) {
-        current = `${current} ${word}`;
-      } else {
-        result.push(current);
-        current = word;
-      }
-    }
-    if (current) {
-      result.push(current);
-    }
-  }
-  return result.length > 0 ? result : [""];
-}
-
-function computeNodeDimensions(
-  kind: NodeKind | "annotation",
-  text: string,
-  zone: ZoneName,
-): { width: number; height: number; displayText: string } {
-  const style =
-    kind === "annotation" ? DARK_MODE_LOGICAL_PALETTE.annotation : getNodeStyle(kind);
-  const isWideZone = zone === "header" || zone === "bottom";
-
-  if (kind === "code") {
-    const lines = text.split(/\r?\n/);
-    const longest = Math.max(1, ...lines.map((l) => l.length));
-    const width = Math.max(240, Math.min(460, Math.ceil(longest * 8.4) + 28));
-    const height = Math.max(76, lines.length * 20 + 28);
-    return { width, height, displayText: lines.join("\n") };
-  }
-
-  if (kind === "equation") {
-    const lines = text.split(/\r?\n/);
-    const longest = Math.max(1, ...lines.map((l) => l.length));
-    const maxW = isWideZone ? 540 : 340;
-    const width = Math.max(220, Math.min(maxW, Math.ceil(longest * 9.2) + 32));
-    const height = Math.max(68, lines.length * 24 + 28);
-    return { width, height, displayText: lines.join("\n") };
-  }
-
-  const maxChars = kind === "annotation" ? 28 : isWideZone ? 44 : 30;
-  const lines = wrapText(text, maxChars);
-  const longest = Math.max(1, ...lines.map((l) => l.length));
-  const charWidth = style.fontSize * 0.58;
-  const lineHeight = Math.ceil(style.fontSize * 1.38);
-  const padding = kind === "annotation" ? 12 : 14;
-
-  if (kind === "diamond") {
-    const width = Math.max(200, Math.min(340, Math.ceil(longest * charWidth * 1.35) + padding * 2));
-    const height = Math.max(110, Math.ceil(lines.length * lineHeight * 1.35) + padding * 2);
-    return { width, height, displayText: lines.join("\n") };
-  }
-
-  if (kind === "ellipse") {
-    const width = Math.max(180, Math.min(340, Math.ceil(longest * charWidth * 1.25) + padding * 2));
-    const height = Math.max(82, Math.ceil(lines.length * lineHeight * 1.25) + padding * 2);
-    return { width, height, displayText: lines.join("\n") };
-  }
-
-  const minW = kind === "annotation" ? 170 : 180;
-  const maxW = kind === "annotation" ? 280 : isWideZone ? 520 : 340;
-  const width = Math.max(minW, Math.min(maxW, Math.ceil(longest * charWidth) + padding * 2));
-  const height = Math.max(kind === "annotation" ? 56 : 68, lines.length * lineHeight + padding * 2);
-  return { width, height, displayText: lines.join("\n") };
-}
-
-function edgeMidpoints(box: BoundingBox): Array<{ x: number; y: number }> {
-  return [
-    { x: box.x + box.width / 2, y: box.y },
-    { x: box.x + box.width / 2, y: box.y + box.height },
-    { x: box.x, y: box.y + box.height / 2 },
-    { x: box.x + box.width, y: box.y + box.height / 2 },
-  ];
-}
-
-function closestEdgeMidpoints(
-  from: BoundingBox,
-  to: BoundingBox,
-): { start: { x: number; y: number }; end: { x: number; y: number } } {
-  const fromPts = edgeMidpoints(from);
-  const toPts = edgeMidpoints(to);
-  let bestStart = fromPts[3]!;
-  let bestEnd = toPts[2]!;
-  let bestDistSq = Infinity;
-
-  for (const s of fromPts) {
-    for (const e of toPts) {
-      const dx = s.x - e.x;
-      const dy = s.y - e.y;
-      const distSq = dx * dx + dy * dy;
-      if (distSq < bestDistSq) {
-        bestDistSq = distSq;
-        bestStart = s;
-        bestEnd = e;
-      }
-    }
-  }
-  return { start: bestStart, end: bestEnd };
-}
-
-function inferZoneFromBbox(bbox: BoundingBox): ZoneName {
-  if (bbox.y < COLUMN_START_Y - MIN_ELEMENT_GAP) return "header";
-  if (bbox.y >= BOTTOM_MIN_Y) return "bottom";
-  if (bbox.x < (ZONE_X.left + ZONE_X.center) / 2) return "left";
-  if (bbox.x < (ZONE_X.center + ZONE_X.right) / 2) return "center";
-  return "right";
 }
 
 export class WhiteboardLayoutEngine {
@@ -508,73 +354,19 @@ export class WhiteboardLayoutEngine {
   }
 
   private pickAutoZone(): ZoneName {
-    const candidates: Array<{ zone: ZoneName; y: number }> = [
-      { zone: "left", y: this.zoneCursors.leftY },
-      { zone: "center", y: this.zoneCursors.centerY },
-      { zone: "right", y: this.zoneCursors.rightY },
-    ];
-    candidates.sort((a, b) => a.y - b.y);
-    return candidates[0]!.zone;
-  }
-
-  private getMainColumnsMaxBottom(): number {
-    let maxBottom = COLUMN_START_Y;
-    for (const node of this.nodes.values()) {
-      if (node.zone === "left" || node.zone === "center" || node.zone === "right") {
-        maxBottom = Math.max(maxBottom, node.bbox.y + node.bbox.height);
-      }
-    }
-    return maxBottom;
+    return pickAutoZone(this.zoneCursors);
   }
 
   private getPreferredOrigin(zone: ZoneName): { x: number; y: number; flow: "horizontal" | "vertical" } {
-    switch (zone) {
-      case "header":
-        return { x: this.zoneCursors.headerX, y: this.zoneCursors.headerY, flow: "horizontal" };
-      case "left":
-        return { x: ZONE_X.left, y: this.zoneCursors.leftY, flow: "vertical" };
-      case "center":
-        return { x: ZONE_X.center, y: this.zoneCursors.centerY, flow: "vertical" };
-      case "right":
-        return { x: ZONE_X.right, y: this.zoneCursors.rightY, flow: "vertical" };
-      case "bottom": {
-        const minY = Math.max(BOTTOM_MIN_Y, this.getMainColumnsMaxBottom() + MIN_ELEMENT_GAP);
-        const y = Math.max(this.zoneCursors.bottomY, minY);
-        const x = y > this.zoneCursors.bottomY ? ZONE_X.bottom : this.zoneCursors.bottomX;
-        return { x, y, flow: "horizontal" };
-      }
-    }
+    return getPreferredOrigin(zone, this.zoneCursors, this.nodes.values());
   }
 
   private advanceZoneCursor(zone: ZoneName, placed: BoundingBox): void {
-    switch (zone) {
-      case "header":
-        this.zoneCursors.headerX = placed.x + placed.width + MIN_ELEMENT_GAP;
-        this.zoneCursors.headerY = placed.y;
-        break;
-      case "left":
-        this.zoneCursors.leftY = Math.max(this.zoneCursors.leftY, placed.y + placed.height + MIN_ELEMENT_GAP);
-        break;
-      case "center":
-        this.zoneCursors.centerY = Math.max(this.zoneCursors.centerY, placed.y + placed.height + MIN_ELEMENT_GAP);
-        break;
-      case "right":
-        this.zoneCursors.rightY = Math.max(this.zoneCursors.rightY, placed.y + placed.height + MIN_ELEMENT_GAP);
-        break;
-      case "bottom":
-        this.zoneCursors.bottomX = placed.x + placed.width + MIN_ELEMENT_GAP;
-        this.zoneCursors.bottomY = placed.y;
-        break;
-    }
+    advanceZoneCursor(this.zoneCursors, zone, placed);
   }
 
   private findCollidingNode(candidate: BoundingBox): PlacedNode | null {
-    for (const node of this.nodes.values()) {
-      if (boxesOverlap(candidate, node.bbox, MIN_ELEMENT_GAP)) {
-        return node;
-      }
-    }
-    return null;
+    return findCollidingNode(candidate, this.nodes.values());
   }
 
   private placeNonOverlapping(
@@ -584,39 +376,7 @@ export class WhiteboardLayoutEngine {
     height: number,
     flow: "horizontal" | "vertical",
   ): BoundingBox {
-    const candidate: BoundingBox = { x: startX, y: startY, width, height };
-    const maxIterations = 500;
-
-    for (let iter = 0; iter < maxIterations; iter += 1) {
-      const blocker = this.findCollidingNode(candidate);
-      if (!blocker) {
-        return candidate;
-      }
-
-      if (flow === "horizontal") {
-        const nextX = blocker.bbox.x + blocker.bbox.width + MIN_ELEMENT_GAP;
-        if (nextX + candidate.width <= HORIZONTAL_MAX_X) {
-          candidate.x = nextX;
-        } else {
-          // Wrap to next row safely below every node intersecting the current y-band.
-          let rowMaxBottom = blocker.bbox.y + blocker.bbox.height;
-          for (const node of this.nodes.values()) {
-            if (
-              node.bbox.y < candidate.y + candidate.height + MIN_ELEMENT_GAP &&
-              node.bbox.y + node.bbox.height + MIN_ELEMENT_GAP > candidate.y
-            ) {
-              rowMaxBottom = Math.max(rowMaxBottom, node.bbox.y + node.bbox.height);
-            }
-          }
-          candidate.x = ZONE_X.header;
-          candidate.y = rowMaxBottom + MIN_ELEMENT_GAP;
-        }
-      } else {
-        candidate.y = blocker.bbox.y + blocker.bbox.height + MIN_ELEMENT_GAP;
-      }
-    }
-
-    return candidate;
+    return placeNonOverlapping(startX, startY, width, height, flow, this.nodes.values());
   }
 
   private async applySingleAction(
