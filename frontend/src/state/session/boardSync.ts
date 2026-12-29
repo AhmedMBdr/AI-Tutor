@@ -14,8 +14,11 @@ export function createBoardSync(
   const { set, rt, engine } = ctx;
   const { pushTrackItem } = track;
 
-  const syncEngineToBoard = (newIds: readonly string[] = []) => {
+  const clearPendingRestore = () => {
     rt.pendingRestoreScene = null;
+  };
+
+  const syncEngineToBoard = (newIds: readonly string[] = []) => {
     if (!rt.board) {
       return;
     }
@@ -26,6 +29,9 @@ export function createBoardSync(
     if (rt.board) {
       return rt.board.serialize({ excludeDeleted: true });
     }
+    if (rt.pendingRestoreScene) {
+      return structuredClone(rt.pendingRestoreScene);
+    }
     return {
       type: "excalidraw",
       version: 2,
@@ -34,6 +40,51 @@ export function createBoardSync(
       appState: {},
       files: engine.getFiles(),
     };
+  };
+
+  const applyRestoredScene = (
+    rawScene: Record<string, unknown>,
+    preserveCurrentEngine: boolean,
+  ) => {
+    if (!rt.board) {
+      rt.pendingRestoreScene = rawScene;
+      return;
+    }
+    const restored = rt.board.restore(rawScene);
+    const currentElements = preserveCurrentEngine ? engine.getElements() : [];
+    const currentFiles = preserveCurrentEngine ? engine.getFiles() : {};
+    if (!restored) {
+      if (currentElements.length > 0) {
+        syncEngineToBoard();
+      }
+      return;
+    }
+    const restoredElements = restored.elements as Parameters<
+      WhiteboardLayoutEngine["loadSnapshot"]
+    >[0]["elements"];
+    const restoredFiles = restored.files as Parameters<
+      WhiteboardLayoutEngine["loadSnapshot"]
+    >[0]["files"];
+
+    if (currentElements.length === 0) {
+      engine.loadSnapshot({
+        elements: restoredElements,
+        files: restoredFiles,
+      });
+      syncEngineToBoard();
+      return;
+    }
+
+    const currentIds = new Set(currentElements.map((el) => el.id));
+    const mergedElements = [
+      ...restoredElements.filter((el) => !currentIds.has(el.id)),
+      ...currentElements,
+    ];
+    engine.loadSnapshot({
+      elements: mergedElements,
+      files: { ...restoredFiles, ...currentFiles },
+    });
+    syncEngineToBoard(currentElements.map((el) => el.id));
   };
 
   const restoreSavedBoard = (rawScene: Record<string, unknown> | null) => {
@@ -46,19 +97,7 @@ export function createBoardSync(
       return;
     }
     rt.pendingRestoreScene = null;
-    const restored = rt.board.restore(rawScene);
-    if (!restored) {
-      return;
-    }
-    engine.loadSnapshot({
-      elements: restored.elements as Parameters<
-        WhiteboardLayoutEngine["loadSnapshot"]
-      >[0]["elements"],
-      files: restored.files as Parameters<
-        WhiteboardLayoutEngine["loadSnapshot"]
-      >[0]["files"],
-    });
-    syncEngineToBoard();
+    applyRestoredScene(rawScene, false);
   };
 
   const syncBranchState = () => {
@@ -115,7 +154,7 @@ export function createBoardSync(
     if (rt.pendingRestoreScene) {
       const pending = rt.pendingRestoreScene;
       rt.pendingRestoreScene = null;
-      restoreSavedBoard(pending);
+      applyRestoredScene(pending, true);
     } else if (engine.getElements().length > 0) {
       syncEngineToBoard();
     }
@@ -130,6 +169,7 @@ export function createBoardSync(
   };
 
   return {
+    clearPendingRestore,
     syncEngineToBoard,
     serializeCurrentBoard,
     restoreSavedBoard,

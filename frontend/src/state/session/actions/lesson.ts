@@ -10,6 +10,7 @@ export type LessonActionDeps = Pick<TrackItems, "pushTrackItem"> &
   Pick<BeatQueue, "cancelLocalTurn"> &
   Pick<
     BoardSync,
+    | "clearPendingRestore"
     | "syncEngineToBoard"
     | "serializeCurrentBoard"
     | "syncBranchState"
@@ -25,6 +26,7 @@ export function createLessonActions(
     pushTrackItem,
     sendWs,
     cancelLocalTurn,
+    clearPendingRestore,
     syncEngineToBoard,
     serializeCurrentBoard,
     syncBranchState,
@@ -43,6 +45,7 @@ export function createLessonActions(
       audioPlayer.resume();
       const boardScene = switchingObjective ? serializeCurrentBoard() : undefined;
       if (switchingObjective) {
+        clearPendingRestore();
         engine.reset();
         syncEngineToBoard();
         syncBranchState();

@@ -8,6 +8,7 @@ export type LifecycleActionDeps = Pick<BeatQueue, "cancelLocalTurn"> &
   Pick<WsClient, "sendWs" | "closeActiveSocket"> &
   Pick<
     BoardSync,
+    | "clearPendingRestore"
     | "syncEngineToBoard"
     | "serializeCurrentBoard"
     | "restoreSavedBoard"
@@ -26,6 +27,7 @@ export function createLifecycleActions(
     sendWs,
     closeActiveSocket,
     connectSocket,
+    clearPendingRestore,
     syncEngineToBoard,
     serializeCurrentBoard,
     restoreSavedBoard,
@@ -44,6 +46,7 @@ export function createLifecycleActions(
       audioPlayer.resume();
       closeActiveSocket();
       rt.cancelledTurnIds.clear();
+      clearPendingRestore();
       engine.reset();
       syncEngineToBoard();
       set({
@@ -83,6 +86,7 @@ export function createLifecycleActions(
       audioPlayer.resume();
       closeActiveSocket();
       rt.cancelledTurnIds.clear();
+      clearPendingRestore();
       engine.reset();
       set({
         lastError: null,
@@ -174,6 +178,7 @@ export function createLifecycleActions(
       audioPlayer.resume();
       closeActiveSocket();
       rt.cancelledTurnIds.clear();
+      clearPendingRestore();
       engine.reset();
       syncEngineToBoard();
       set({
