@@ -9,9 +9,8 @@ import {
   resumeSession,
 } from "../api/session";
 import { TutorAudioPlayer } from "../audio/audioPlayer";
-import type { Beat, WhiteboardAction } from "../types/dsl";
+import type { WhiteboardAction } from "../types/dsl";
 import type {
-  BranchRecord,
   ClientWsMessage,
   LessonTrackItem,
   MicMode,
@@ -36,9 +35,13 @@ import {
   restoreBoardFromExcalidraw,
   serializeBoardToExcalidraw,
 } from "../whiteboard/sceneSerializer";
+import {
+  WS_OPEN,
+  createSessionRuntime,
+  type StoreCtx,
+} from "./session/runtime";
+import { createTrackItems } from "./session/trackItems";
 
-const MAX_TRACK_ITEMS = 80;
-const WS_OPEN = 1;
 const MIC_MODE_STORAGE_KEY = "tutor.micMode";
 
 function readPersistedMicMode(): MicMode {
@@ -107,11 +110,6 @@ export interface SessionStoreDeps {
   api?: Partial<SessionStoreApiDeps>;
 }
 
-type WorkItem =
-  | { kind: "beat"; turnId: string; beat: Beat }
-  | { kind: "branch_open"; turnId: string | null; branch: BranchRecord }
-  | { kind: "branch_close"; turnId: string | null; branch: BranchRecord };
-
 export interface SessionStoreState {
   sessionId: string | null;
   snapshot: SessionStateSnapshot | null;
@@ -169,10 +167,6 @@ export interface SessionStoreState {
   saveCurrentBoard: (filename: string) => Promise<void>;
 }
 
-function nowIso(): string {
-  return new Date().toISOString();
-}
-
 export function createSessionStore(deps: SessionStoreDeps = {}) {
   const engine = deps.engine ?? new WhiteboardLayoutEngine();
   const audioPlayer = deps.audioPlayer ?? new TutorAudioPlayer();
@@ -189,51 +183,13 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
     ...deps.api,
   };
 
-  let ws: WebSocketLike | null = null;
-  let boardApi: ExcalidrawImperativeAPI | null = null;
-  let cancelFence = 0;
-  let trackSeq = 0;
-  let draining = false;
-  let workQueue: WorkItem[] = [];
-  let cancelledTurnIds = new Set<string>();
-  const wsClosedBranchCountByTurn = new Map<string, number>();
-  let turnDonePending: { turnId: string; objectiveComplete: boolean } | null = null;
-  let pendingAutoNextBeat = false;
-  let pendingLanguageSwitch: {
-    targetLang: SessionLanguage;
-    resolve: () => void;
-    reject: (err: Error) => void;
-  } | null = null;
-  let pendingEndSessionResolve: (() => void) | null = null;
-
-  const pushTrackItem = (
-    set: (
-      fn: (state: SessionStoreState) => Partial<SessionStoreState>,
-    ) => void,
-    item: Omit<LessonTrackItem, "id" | "timestamp">,
-  ) => {
-    trackSeq += 1;
-    const entry: LessonTrackItem = {
-      ...item,
-      id: `trk-${trackSeq}`,
-      timestamp: nowIso(),
-    };
-    set((state) => {
-      const next = [...state.lessonTrack, entry];
-      return {
-        lessonTrack:
-          next.length > MAX_TRACK_ITEMS
-            ? next.slice(next.length - MAX_TRACK_ITEMS)
-            : next,
-      };
-    });
-  };
+  const rt = createSessionRuntime();
 
   const sendWs = (msg: ClientWsMessage): boolean => {
-    if (!ws || ws.readyState !== WS_OPEN) {
+    if (!rt.ws || rt.ws.readyState !== WS_OPEN) {
       return false;
     }
-    ws.send(JSON.stringify(msg));
+    rt.ws.send(JSON.stringify(msg));
     return true;
   };
 
@@ -241,26 +197,26 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
     filesToAdd: ReturnType<WhiteboardLayoutEngine["getFiles"]>[string][] = [],
     newElements: ReturnType<WhiteboardLayoutEngine["getElements"]> = [],
   ) => {
-    if (!boardApi) {
+    if (!rt.boardApi) {
       return;
     }
-    if (filesToAdd.length > 0 && typeof boardApi.addFiles === "function") {
-      boardApi.addFiles(filesToAdd);
+    if (filesToAdd.length > 0 && typeof rt.boardApi.addFiles === "function") {
+      rt.boardApi.addFiles(filesToAdd);
     }
-    boardApi.updateScene({ elements: engine.getElements() });
+    rt.boardApi.updateScene({ elements: engine.getElements() });
     if (
       newElements.length > 0 &&
-      typeof boardApi.getAppState === "function" &&
-      typeof boardApi.scrollToContent === "function"
+      typeof rt.boardApi.getAppState === "function" &&
+      typeof rt.boardApi.scrollToContent === "function"
     ) {
-      scrollIfOutsideViewport(boardApi, newElements);
+      scrollIfOutsideViewport(rt.boardApi, newElements);
     }
   };
 
   const serializeCurrentBoard = (): Record<string, unknown> => {
-    const elements = boardApi?.getSceneElements?.() ?? engine.getElements();
-    const appState = boardApi?.getAppState?.() ?? {};
-    const files = boardApi?.getFiles?.() ?? engine.getFiles();
+    const elements = rt.boardApi?.getSceneElements?.() ?? engine.getElements();
+    const appState = rt.boardApi?.getAppState?.() ?? {};
+    const files = rt.boardApi?.getFiles?.() ?? engine.getFiles();
     return serializeBoardToExcalidraw(elements, appState, files, {
       excludeDeleted: true,
     }) as unknown as Record<string, unknown>;
@@ -279,9 +235,9 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
   };
 
   const closeActiveSocket = () => {
-    if (ws) {
-      const current = ws;
-      ws = null;
+    if (rt.ws) {
+      const current = rt.ws;
+      rt.ws = null;
       current.onopen = null;
       current.onmessage = null;
       current.onerror = null;
@@ -292,19 +248,30 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         // Ignore already-closed sockets.
       }
     }
-    if (pendingLanguageSwitch) {
-      const pending = pendingLanguageSwitch;
-      pendingLanguageSwitch = null;
+    if (rt.pendingLanguageSwitch) {
+      const pending = rt.pendingLanguageSwitch;
+      rt.pendingLanguageSwitch = null;
       pending.reject(new Error("Session closed"));
     }
-    if (pendingEndSessionResolve) {
-      const resolve = pendingEndSessionResolve;
-      pendingEndSessionResolve = null;
+    if (rt.pendingEndSessionResolve) {
+      const resolve = rt.pendingEndSessionResolve;
+      rt.pendingEndSessionResolve = null;
       resolve();
     }
   };
 
   return create<SessionStoreState>((set, get) => {
+    const ctx: StoreCtx = {
+      set,
+      get,
+      rt,
+      engine,
+      audioPlayer,
+      api,
+      createWebSocket,
+    };
+    const { pushTrackItem } = createTrackItems(ctx);
+
     const syncBranchState = () => {
       const titles = engine.getBranchTitles();
       set({
@@ -316,13 +283,13 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
     const cancelLocalTurn = (recordTurnId = true) => {
       const currentTurnId = get().activeTurnId;
       if (recordTurnId && currentTurnId) {
-        cancelledTurnIds.add(currentTurnId);
+        rt.cancelledTurnIds.add(currentTurnId);
       }
-      cancelFence += 1;
-      workQueue = [];
-      wsClosedBranchCountByTurn.clear();
-      turnDonePending = null;
-      pendingAutoNextBeat = false;
+      rt.cancelFence += 1;
+      rt.workQueue = [];
+      rt.wsClosedBranchCountByTurn.clear();
+      rt.turnDonePending = null;
+      rt.pendingAutoNextBeat = false;
       audioPlayer.stopAll();
       set({ activeTurnId: null, activeBeatId: null });
     };
@@ -335,7 +302,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       const res = await engine.applyActions([{ type: "open_branch", title }]);
       syncEngineToBoard(res.filesToAdd, res.newElements);
       syncBranchState();
-      pushTrackItem(set, {
+      pushTrackItem({
         kind: "branch_open",
         text: `Branch: ${title}`,
         branchTitle: title,
@@ -355,7 +322,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       const res = await engine.applyActions([{ type: "close_branch" }]);
       syncEngineToBoard(res.filesToAdd, res.newElements);
       syncBranchState();
-      pushTrackItem(set, {
+      pushTrackItem({
         kind: "branch_close",
         text: `Returned from ${closingTitle}`,
         branchTitle: closingTitle,
@@ -365,14 +332,14 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
     };
 
     const maybeFinishTurn = () => {
-      const pending = turnDonePending;
-      if (!pending || draining || workQueue.length > 0) {
+      const pending = rt.turnDonePending;
+      if (!pending || rt.draining || rt.workQueue.length > 0) {
         return;
       }
       if (pending.turnId !== get().activeTurnId) {
         return;
       }
-      turnDonePending = null;
+      rt.turnDonePending = null;
       set({ activeTurnId: null, activeBeatId: null });
 
       if (pending.objectiveComplete) {
@@ -387,7 +354,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       }
 
       if (state.isPaused) {
-        pendingAutoNextBeat = true;
+        rt.pendingAutoNextBeat = true;
         set({ status: "paused" });
         return;
       }
@@ -401,16 +368,16 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
     };
 
     const drainWorkQueue = async () => {
-      if (draining) {
+      if (rt.draining) {
         return;
       }
-      draining = true;
-      const myFence = cancelFence;
+      rt.draining = true;
+      const myFence = rt.cancelFence;
 
       try {
-        while (workQueue.length > 0 && myFence === cancelFence) {
-          const item = workQueue.shift()!;
-          if (item.turnId && cancelledTurnIds.has(item.turnId)) {
+        while (rt.workQueue.length > 0 && myFence === rt.cancelFence) {
+          const item = rt.workQueue.shift()!;
+          if (item.turnId && rt.cancelledTurnIds.has(item.turnId)) {
             continue;
           }
 
@@ -422,9 +389,9 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           if (item.kind === "branch_close") {
             const closed = await applyBranchCloseIdempotent(item.branch.title);
             if (closed && item.turnId) {
-              wsClosedBranchCountByTurn.set(
+              rt.wsClosedBranchCountByTurn.set(
                 item.turnId,
-                (wsClosedBranchCountByTurn.get(item.turnId) ?? 0) + 1,
+                (rt.wsClosedBranchCountByTurn.get(item.turnId) ?? 0) + 1,
               );
             }
             continue;
@@ -433,13 +400,13 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           // Beat execution: filter redundant open_branch/close_branch actions
           // so WS branch events and DSL actions never double-push/pop.
           const { beat, turnId } = item;
-          if (turnId !== get().activeTurnId || myFence !== cancelFence) {
+          if (turnId !== get().activeTurnId || myFence !== rt.cancelFence) {
             break;
           }
 
           const filteredActions: WhiteboardAction[] = [];
           const simulatedStack = [...engine.getBranchTitles()];
-          let wsCloseCredits = wsClosedBranchCountByTurn.get(turnId) ?? 0;
+          let wsCloseCredits = rt.wsClosedBranchCountByTurn.get(turnId) ?? 0;
           let openedBranchTitle: string | null = null;
           let closedBranchTitle: string | null = null;
 
@@ -465,10 +432,10 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
             }
             filteredActions.push(action);
           }
-          wsClosedBranchCountByTurn.delete(turnId);
+          rt.wsClosedBranchCountByTurn.delete(turnId);
 
           const layoutResult = await engine.applyActions(filteredActions);
-          if (myFence !== cancelFence || turnId !== get().activeTurnId) {
+          if (myFence !== rt.cancelFence || turnId !== get().activeTurnId) {
             break;
           }
 
@@ -476,7 +443,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           syncBranchState();
 
           if (openedBranchTitle) {
-            pushTrackItem(set, {
+            pushTrackItem({
               kind: "branch_open",
               text: `Branch: ${openedBranchTitle}`,
               branchTitle: openedBranchTitle,
@@ -484,7 +451,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
             });
           }
           if (closedBranchTitle) {
-            pushTrackItem(set, {
+            pushTrackItem({
               kind: "branch_close",
               text: `Returned from ${closedBranchTitle}`,
               branchTitle: closedBranchTitle,
@@ -498,7 +465,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
             currentCaption: beat.speech_text,
             status: get().isPaused ? "paused" : "speaking",
           });
-          pushTrackItem(set, {
+          pushTrackItem({
             kind: "beat",
             text: beat.speech_text,
             beatId: beat.beat_id,
@@ -511,16 +478,16 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
             beat.speech_text,
             beat.pause_ms ?? 0,
           );
-          if (myFence !== cancelFence || playResult.aborted) {
+          if (myFence !== rt.cancelFence || playResult.aborted) {
             break;
           }
           set({ hasReplayableBeat: audioPlayer.hasReplayableBeat() });
         }
       } finally {
-        draining = false;
+        rt.draining = false;
       }
 
-      if (myFence === cancelFence) {
+      if (myFence === rt.cancelFence) {
         maybeFinishTurn();
       }
     };
@@ -534,7 +501,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
             msg.snapshot.current_objective_number !== prevObj &&
             msg.snapshot.current_objective_title
           ) {
-            pushTrackItem(set, {
+            pushTrackItem({
               kind: "objective",
               text: `${msg.snapshot.current_objective_number}. ${msg.snapshot.current_objective_title}`,
               objectiveNumber: msg.snapshot.current_objective_number,
@@ -549,7 +516,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         case "VOICE_TRANSCRIPT": {
           const text = msg.text.trim();
           if (text) {
-            pushTrackItem(set, {
+            pushTrackItem({
               kind: "user",
               text,
               language: msg.language,
@@ -560,14 +527,14 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         }
 
         case "TURN_STARTED": {
-          if (cancelledTurnIds.has(msg.turn_id)) {
+          if (rt.cancelledTurnIds.has(msg.turn_id)) {
             return;
           }
           if (get().activeVoiceCapture !== null) {
-            cancelledTurnIds.add(msg.turn_id);
+            rt.cancelledTurnIds.add(msg.turn_id);
             return;
           }
-          turnDonePending = null;
+          rt.turnDonePending = null;
           set((state) => ({
             activeTurnId: msg.turn_id,
             status: state.isPaused ? "paused" : "thinking",
@@ -581,12 +548,12 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
 
         case "BEAT_ACTIONS": {
           if (
-            cancelledTurnIds.has(msg.turn_id) ||
+            rt.cancelledTurnIds.has(msg.turn_id) ||
             get().activeTurnId !== msg.turn_id
           ) {
             return;
           }
-          workQueue.push({
+          rt.workQueue.push({
             kind: "beat",
             turnId: msg.turn_id,
             beat: msg.beat,
@@ -597,7 +564,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
 
         case "TTS_AUDIO_CHUNK": {
           if (
-            cancelledTurnIds.has(msg.turn_id) ||
+            rt.cancelledTurnIds.has(msg.turn_id) ||
             get().activeTurnId !== msg.turn_id
           ) {
             return;
@@ -613,7 +580,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
 
         case "BEAT_DONE": {
           if (
-            cancelledTurnIds.has(msg.turn_id) ||
+            rt.cancelledTurnIds.has(msg.turn_id) ||
             get().activeTurnId !== msg.turn_id
           ) {
             return;
@@ -624,12 +591,12 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
 
         case "TURN_DONE": {
           if (
-            cancelledTurnIds.has(msg.turn_id) ||
+            rt.cancelledTurnIds.has(msg.turn_id) ||
             get().activeTurnId !== msg.turn_id
           ) {
             return;
           }
-          turnDonePending = {
+          rt.turnDonePending = {
             turnId: msg.turn_id,
             objectiveComplete: msg.objective_complete,
           };
@@ -638,7 +605,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         }
 
         case "TURN_CANCELLED": {
-          cancelledTurnIds.add(msg.turn_id);
+          rt.cancelledTurnIds.add(msg.turn_id);
           if (get().activeTurnId === msg.turn_id) {
             cancelLocalTurn(false);
             set({ status: get().isPaused ? "paused" : "idle" });
@@ -647,7 +614,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         }
 
         case "BRANCH_OPENED": {
-          if (msg.turn_id && cancelledTurnIds.has(msg.turn_id)) {
+          if (msg.turn_id && rt.cancelledTurnIds.has(msg.turn_id)) {
             return;
           }
           if (
@@ -657,7 +624,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           ) {
             return;
           }
-          workQueue.push({
+          rt.workQueue.push({
             kind: "branch_open",
             turnId: msg.turn_id ?? null,
             branch: msg.branch,
@@ -667,7 +634,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         }
 
         case "BRANCH_CLOSED": {
-          if (msg.turn_id && cancelledTurnIds.has(msg.turn_id)) {
+          if (msg.turn_id && rt.cancelledTurnIds.has(msg.turn_id)) {
             return;
           }
           if (
@@ -677,7 +644,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           ) {
             return;
           }
-          workQueue.push({
+          rt.workQueue.push({
             kind: "branch_close",
             turnId: msg.turn_id ?? null,
             branch: msg.branch,
@@ -688,14 +655,14 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
 
         case "HANDOFF_WRITTEN": {
           set({ lastHandoff: msg.handoff });
-          pushTrackItem(set, {
+          pushTrackItem({
             kind: "handoff",
             text: `Handoff saved: ${msg.handoff.handoff_filename}`,
           });
 
-          if (pendingLanguageSwitch) {
-            const pending = pendingLanguageSwitch;
-            pendingLanguageSwitch = null;
+          if (rt.pendingLanguageSwitch) {
+            const pending = rt.pendingLanguageSwitch;
+            rt.pendingLanguageSwitch = null;
             const targetLang = msg.switch_to_language ?? pending.targetLang;
             void get()
               .resumeFromHandoff(msg.handoff.handoff_filename, targetLang)
@@ -703,16 +670,16 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
             return;
           }
 
-          if (pendingEndSessionResolve) {
-            const resolve = pendingEndSessionResolve;
-            pendingEndSessionResolve = null;
+          if (rt.pendingEndSessionResolve) {
+            const resolve = rt.pendingEndSessionResolve;
+            rt.pendingEndSessionResolve = null;
             resolve();
           }
           return;
         }
 
         case "ERROR": {
-          if (msg.turn_id && cancelledTurnIds.has(msg.turn_id)) {
+          if (msg.turn_id && rt.cancelledTurnIds.has(msg.turn_id)) {
             return;
           }
           if (msg.code === "tts_unavailable") {
@@ -791,17 +758,17 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       closeActiveSocket();
       const url = api.buildSessionWsUrl(sessionId);
       const socket = createWebSocket(url);
-      ws = socket;
+      rt.ws = socket;
 
       socket.onopen = () => {
-        if (ws !== socket) {
+        if (rt.ws !== socket) {
           return;
         }
         set({ wsConnected: true });
       };
 
       socket.onmessage = (event) => {
-        if (ws !== socket) {
+        if (rt.ws !== socket) {
           return;
         }
         try {
@@ -813,33 +780,33 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       };
 
       socket.onerror = () => {
-        if (ws !== socket) {
+        if (rt.ws !== socket) {
           return;
         }
         set({ lastError: "WebSocket connection error." });
       };
 
       socket.onclose = () => {
-        if (ws !== socket) {
+        if (rt.ws !== socket) {
           return;
         }
-        ws = null;
+        rt.ws = null;
         set((state) => ({
           wsConnected: false,
           activeVoiceCapture: null,
           latchedPointedElement: null,
           status: state.activeVoiceCapture !== null ? "idle" : state.status,
         }));
-        if (pendingLanguageSwitch) {
-          const pending = pendingLanguageSwitch;
-          pendingLanguageSwitch = null;
+        if (rt.pendingLanguageSwitch) {
+          const pending = rt.pendingLanguageSwitch;
+          rt.pendingLanguageSwitch = null;
           pending.reject(
             new Error("WebSocket closed before language switch handoff completed."),
           );
         }
-        if (pendingEndSessionResolve) {
-          const resolve = pendingEndSessionResolve;
-          pendingEndSessionResolve = null;
+        if (rt.pendingEndSessionResolve) {
+          const resolve = rt.pendingEndSessionResolve;
+          rt.pendingEndSessionResolve = null;
           resolve();
         }
       };
@@ -870,8 +837,8 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
       engine,
 
       attachBoardApi: (apiRef) => {
-        boardApi = apiRef;
-        if (boardApi && engine.getElements().length > 0) {
+        rt.boardApi = apiRef;
+        if (rt.boardApi && engine.getElements().length > 0) {
           syncEngineToBoard(Object.values(engine.getFiles()));
         }
       },
@@ -935,7 +902,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         const speechStartPointed = get().latchedPointedElement;
         const pointed = get().pointedElement ?? speechStartPointed;
 
-        if (get().activeTurnId !== null || draining || workQueue.length > 0) {
+        if (get().activeTurnId !== null || rt.draining || rt.workQueue.length > 0) {
           cancelLocalTurn(true);
           sendWs({ type: "CANCEL_TURN" });
         }
@@ -1002,7 +969,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         cancelLocalTurn(true);
         audioPlayer.resume();
         closeActiveSocket();
-        cancelledTurnIds.clear();
+        rt.cancelledTurnIds.clear();
         engine.reset();
         syncEngineToBoard();
         set({
@@ -1038,7 +1005,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         cancelLocalTurn(true);
         audioPlayer.resume();
         closeActiveSocket();
-        cancelledTurnIds.clear();
+        rt.cancelledTurnIds.clear();
         engine.reset();
         set({
           lastError: null,
@@ -1133,7 +1100,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           board_summary: boardSummary,
         });
 
-        pushTrackItem(set, {
+        pushTrackItem({
           kind: "user",
           text,
           inBranch: engine.getBranchTitles().length > 0,
@@ -1196,8 +1163,8 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
               : "idle",
         });
 
-        if (pendingAutoNextBeat && !get().activeTurnId && get().wsConnected) {
-          pendingAutoNextBeat = false;
+        if (rt.pendingAutoNextBeat && !get().activeTurnId && get().wsConnected) {
+          rt.pendingAutoNextBeat = false;
           set({ status: "thinking" });
           sendWs({ type: "NEXT_BEAT" });
         }
@@ -1218,7 +1185,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         if (
           !audioPlayer.hasReplayableBeat() ||
           get().activeTurnId !== null ||
-          draining
+          rt.draining
         ) {
           return;
         }
@@ -1232,12 +1199,12 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
           const state = get();
           if (
             !state.isPaused &&
-            pendingAutoNextBeat &&
+            rt.pendingAutoNextBeat &&
             state.wsConnected &&
             state.snapshot?.mode !== "ended" &&
             state.snapshot?.mode !== "objective_complete"
           ) {
-            pendingAutoNextBeat = false;
+            rt.pendingAutoNextBeat = false;
             set({ status: "thinking" });
             sendWs({ type: "NEXT_BEAT" });
             return;
@@ -1254,7 +1221,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         cancelLocalTurn(true);
         const boardScene = serializeCurrentBoard();
 
-        if (!ws || ws.readyState !== WS_OPEN) {
+        if (!rt.ws || rt.ws.readyState !== WS_OPEN) {
           const handoffFilename =
             get().lastHandoff?.handoff_filename ??
             get().snapshot?.last_handoff_filename;
@@ -1266,14 +1233,14 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         }
 
         await new Promise<void>((resolve, reject) => {
-          pendingLanguageSwitch = { targetLang: nextLang, resolve, reject };
+          rt.pendingLanguageSwitch = { targetLang: nextLang, resolve, reject };
           const sent = sendWs({
             type: "END_SESSION",
             switch_to_language: nextLang,
             board_scene: boardScene,
           });
           if (!sent) {
-            pendingLanguageSwitch = null;
+            rt.pendingLanguageSwitch = null;
             reject(new Error("Failed to send END_SESSION for language switch."));
           }
         });
@@ -1283,9 +1250,9 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         cancelLocalTurn(true);
         const boardScene = serializeCurrentBoard();
 
-        if (ws && ws.readyState === WS_OPEN) {
+        if (rt.ws && rt.ws.readyState === WS_OPEN) {
           await new Promise<void>((resolve) => {
-            pendingEndSessionResolve = resolve;
+            rt.pendingEndSessionResolve = resolve;
             sendWs({
               type: "END_SESSION",
               switch_to_language: null,
@@ -1306,7 +1273,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
         cancelLocalTurn(true);
         audioPlayer.resume();
         closeActiveSocket();
-        cancelledTurnIds.clear();
+        rt.cancelledTurnIds.clear();
         engine.reset();
         syncEngineToBoard();
         set({
