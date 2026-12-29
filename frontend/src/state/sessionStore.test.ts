@@ -1798,4 +1798,238 @@ describe("sessionStore", () => {
       0,
     );
   });
+
+  it("test_voice_finish_with_empty_mcq_or_short_answer_resets_status_to_idle", async () => {
+    const sockets: MockWebSocket[] = [];
+    const useStore = createSessionStore({
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot({ mode: "quiz" })),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot({ mode: "quiz" })),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    ws.receive({
+      type: "QUIZ_STARTED",
+      objective_number: 1,
+      quiz_prompt: "Which component caches translations?",
+      items: [
+        {
+          item_id: "obj-01-q1",
+          format: "mcq",
+          source: "exam_matched",
+          exam_question_id: "q1",
+          prompt: "Which component caches translations?",
+          options: [{ label: "A", text: "TLB" }],
+          rubric: [],
+          explanation_hint: "",
+          starter_actions: [],
+        },
+        {
+          item_id: "obj-01-q2",
+          format: "short_answer",
+          source: "exam_style_generated",
+          exam_question_id: null,
+          prompt: "Explain TLB shootdown.",
+          options: [],
+          rubric: [],
+          explanation_hint: "",
+          starter_actions: [],
+        },
+      ],
+      current_index: 0,
+      vision_available: true,
+      exam_alignment_mode: "matched_questions",
+      exam_title: "Midterm",
+      lesson_board_filename: null,
+    });
+
+    useStore.setState({ status: "thinking" });
+    ws.receive({
+      type: "QUIZ_FINISH_REQUESTED",
+      item_id: "obj-01-q1",
+      transcript: "I'm done",
+      source: "voice",
+    });
+
+    expect(useStore.getState().status).toBe("idle");
+    expect(useStore.getState().lastError).toMatch(/select an answer/i);
+    expect(ws.sent.some((m) => m.type === "SUBMIT_QUIZ")).toBe(false);
+
+    ws.receive({
+      type: "QUIZ_ITEM_READY",
+      objective_number: 1,
+      item: {
+        item_id: "obj-01-q2",
+        format: "short_answer",
+        source: "exam_style_generated",
+        exam_question_id: null,
+        prompt: "Explain TLB shootdown.",
+        options: [],
+        rubric: [],
+        explanation_hint: "",
+        starter_actions: [],
+      },
+      current_index: 1,
+      total_items: 2,
+      is_retry: false,
+    });
+
+    useStore.setState({ status: "thinking" });
+    ws.receive({
+      type: "QUIZ_FINISH_REQUESTED",
+      item_id: "obj-01-q2",
+      transcript: "I'm done",
+      source: "text",
+    });
+
+    expect(useStore.getState().status).toBe("idle");
+    expect(useStore.getState().lastError).toMatch(/enter an answer/i);
+    expect(ws.sent.some((m) => m.type === "SUBMIT_QUIZ")).toBe(false);
+  });
+
+  it("test_mid_quiz_end_session_and_start_objective_preserve_lesson_board_and_clear_quiz", async () => {
+    const sockets: MockWebSocket[] = [];
+    const savedLessonScene = {
+      type: "excalidraw",
+      version: 2,
+      elements: [{ id: "lesson_box", type: "rectangle", isDeleted: false }],
+      appState: {},
+      files: {},
+    };
+    const quizCanvasScene = {
+      type: "excalidraw",
+      version: 2,
+      elements: [{ id: "student_scribble", type: "freedraw", isDeleted: false }],
+      appState: {},
+      files: {},
+    };
+    let activeScene = savedLessonScene;
+    const boardAdapter = {
+      render: vi.fn(),
+      serialize: vi.fn(() => activeScene),
+      restore: vi.fn(() => ({ elements: [], appState: {}, files: {} })),
+      isEditingText: vi.fn(() => false),
+      setDrawingMode: vi.fn(),
+      exportImage: vi.fn(async () => null),
+      getStudentElements: vi.fn(() => []),
+      clearForQuiz: vi.fn(() => {
+        activeScene = quizCanvasScene;
+      }),
+    };
+
+    const useStore = createSessionStore({
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot({ mode: "objective_complete" })),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot({ mode: "objective_complete" })),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoard(boardAdapter);
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    const wbQuizStarted: ServerWsMessage = {
+      type: "QUIZ_STARTED",
+      objective_number: 1,
+      quiz_prompt: "Draw the page table.",
+      items: [
+        {
+          item_id: "obj-01-wb-1",
+          format: "whiteboard_draw",
+          source: "default_whiteboard",
+          exam_question_id: null,
+          prompt: "Draw the page table.",
+          options: [],
+          rubric: [],
+          explanation_hint: "",
+          starter_actions: [],
+        },
+      ],
+      current_index: 0,
+      vision_available: true,
+      exam_alignment_mode: "none",
+      exam_title: "",
+      lesson_board_filename: null,
+    };
+
+    // Case 1: Switching objective mid-quiz preserves savedLessonScene and clears quiz.
+    useStore.getState().startQuiz();
+    ws.receive(wbQuizStarted);
+    expect(activeScene).toBe(quizCanvasScene);
+
+    useStore.getState().startObjective(1);
+    const startObjMsg = ws.sent.find((m) => m.type === "START_OBJECTIVE");
+    expect(startObjMsg).toEqual({
+      type: "START_OBJECTIVE",
+      objective_index: 1,
+      board_scene: savedLessonScene,
+    });
+    expect(useStore.getState().quiz).toBeNull();
+    expect(boardAdapter.setDrawingMode).toHaveBeenLastCalledWith(false);
+
+    // Case 2: Ending session mid-quiz preserves savedLessonScene, exits drawing mode, and clears quiz.
+    activeScene = savedLessonScene;
+    useStore.getState().startQuiz();
+    ws.receive(wbQuizStarted);
+    expect(activeScene).toBe(quizCanvasScene);
+
+    const endPromise = useStore.getState().endSession();
+    const endMsg = ws.sent.find((m) => m.type === "END_SESSION");
+    expect(endMsg).toEqual({
+      type: "END_SESSION",
+      switch_to_language: null,
+      board_scene: savedLessonScene,
+    });
+    expect(useStore.getState().quiz).toBeNull();
+    expect(boardAdapter.setDrawingMode).toHaveBeenLastCalledWith(false);
+
+    ws.receive({
+      type: "HANDOFF_WRITTEN",
+      handoff: {
+        session_id: "sess-1",
+        lecture_slug: "os-paging",
+        lecture_title: "Operating Systems: Paging",
+        language: "en",
+        current_objective_index: 0,
+        current_objective_number: 1,
+        completed_objective_numbers: [],
+        visual_step_index: 0,
+        mode: "ended",
+        reason: "session_end",
+        handoff_filename: "handoff.md",
+        board_filename: "board.excalidraw",
+        active_canvas_ids: [],
+        board_summary: "",
+        compressed_summary: "",
+        token_count: 1000,
+        created_at: "2026-12-29T21:00:00Z",
+      },
+      switch_to_language: null,
+    });
+    await endPromise;
+    expect(useStore.getState().quiz).toBeNull();
+  });
 });

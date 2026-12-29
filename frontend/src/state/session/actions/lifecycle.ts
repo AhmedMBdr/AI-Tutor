@@ -129,7 +129,13 @@ export function createLifecycleActions(
         targetLang ?? (currentLang === "ar-EG" ? "en" : "ar-EG");
 
       cancelLocalTurn(true);
-      const boardScene = serializeCurrentBoard();
+      const boardScene =
+        rt.savedLessonBoardBeforeQuiz ?? serializeCurrentBoard();
+      rt.savedLessonBoardBeforeQuiz = null;
+      rt.board?.setDrawingMode(false);
+      if (get().quiz !== null) {
+        set({ quiz: null });
+      }
 
       if (!rt.ws || rt.ws.readyState !== WS_OPEN) {
         const handoffFilename =
@@ -158,7 +164,13 @@ export function createLifecycleActions(
 
     endSession: async () => {
       cancelLocalTurn(true);
-      const boardScene = serializeCurrentBoard();
+      const boardScene =
+        rt.savedLessonBoardBeforeQuiz ?? serializeCurrentBoard();
+      rt.savedLessonBoardBeforeQuiz = null;
+      rt.board?.setDrawingMode(false);
+      if (get().quiz !== null) {
+        set({ quiz: null });
+      }
 
       if (rt.ws && rt.ws.readyState === WS_OPEN) {
         await new Promise<void>((resolve) => {
@@ -175,6 +187,7 @@ export function createLifecycleActions(
         wsConnected: false,
         activeVoiceCapture: null,
         latchedPointedElement: null,
+        quiz: null,
         status: "idle",
       });
     },

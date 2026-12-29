@@ -183,9 +183,9 @@ export function createQuizActions(
       if (item.format === "whiteboard_draw") void submitQuizDrawing();
       else if (item.format === "mcq") {
         if (quiz.selectedOption.trim()) submitQuizAnswer({ selectedOption: quiz.selectedOption });
-        else set({ lastError: "Select an answer option before submitting." });
+        else set({ status: "idle", lastError: "Select an answer option before submitting." });
       } else if (quiz.textAnswer.trim()) submitQuizAnswer({ textAnswer: quiz.textAnswer });
-      else set({ lastError: "Enter an answer before submitting." });
+      else set({ status: "idle", lastError: "Enter an answer before submitting." });
     },
 
     onQuizNeedsVerbalWalkthrough: (msg: QuizMsg<"QUIZ_NEEDS_VERBAL_WALKTHROUGH">) =>

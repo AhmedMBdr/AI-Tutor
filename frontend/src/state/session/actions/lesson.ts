@@ -43,11 +43,14 @@ export function createLessonActions(
 
       cancelLocalTurn(true);
       audioPlayer.resume();
-      if (get().quiz !== null) {
+      const savedLessonBoard = rt.savedLessonBoardBeforeQuiz;
+      if (get().quiz !== null || savedLessonBoard !== null) {
         rt.savedLessonBoardBeforeQuiz = null;
         rt.board?.setDrawingMode(false);
       }
-      const boardScene = switchingObjective ? serializeCurrentBoard() : undefined;
+      const boardScene = switchingObjective
+        ? (savedLessonBoard ?? serializeCurrentBoard())
+        : undefined;
       if (switchingObjective) {
         clearPendingRestore();
         engine.reset();
