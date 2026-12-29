@@ -1,19 +1,18 @@
 from __future__ import annotations
 
 import re
-from typing import Any, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.prep.text_utils import _chunk_markdown, _extract_json_object, strip_think_blocks
+from app.prep.structured_llm import complete_structured
+from app.prep.text_utils import _chunk_markdown, strip_think_blocks  # noqa: F401
 from app.prep.token_budget import (
     MAX_OBJECTIVE_TOKENS,
     enforce_objective_token_cap,
     trim_to_tokens,
 )
 from app.prompts import render_prompt
-from app.providers.base import ChatMessage, LLMProvider, LLMRequest, json_schema_format
-from app.providers.errors import ProviderUnavailableError
+from app.providers.base import ChatMessage, LLMProvider
 from app.vault.manager import slugify
 from app.vault.models import ObjectiveChunk, TeachingStep, sync_visual_sequence
 
@@ -21,8 +20,6 @@ PREP_ENABLE_THINKING: bool = False
 MAX_EXPAND_MATERIAL_TOKENS: int = 2600
 OUTLINE_MAX_TOKENS: int = 800
 OBJECTIVE_MAX_TOKENS: int = 1600
-REMOTE_PREP_MIN_MAX_TOKENS: int = 4096
-REMOTE_PREP_RETRY_MAX_TOKENS: int = 8192
 
 _HEADING_LINE_RE = re.compile(r"^#{1,6}\s+")
 _BOLD_TERM_RE = re.compile(r"\*\*[^*]+\*\*")
@@ -65,9 +62,6 @@ class RawObjective(_StrictPrepModel):
     quiz_rubric: list[str]
     source_pages: list[int]
     diagram_refs: list[str]
-
-
-_T = TypeVar("_T", bound=_StrictPrepModel)
 
 
 def _strip_list(items: list[str]) -> list[str]:
@@ -126,83 +120,6 @@ def expand_material(chunks: list[str], parts: list[int], position: int) -> str:
     return trim_to_tokens(joined, MAX_EXPAND_MATERIAL_TOKENS)
 
 
-async def _complete_structured(
-    llm_provider: LLMProvider,
-    messages: list[ChatMessage],
-    *,
-    max_tokens: int,
-    schema_name: str,
-    model_cls: type[_T],
-    lecture_title: str,
-    pass_name: str,
-) -> _T:
-    schema_fmt = json_schema_format(schema_name, model_cls.model_json_schema())
-    is_remote = llm_provider.provider_id != "local_llama"
-    formats: list[dict[str, Any] | None] = [schema_fmt]
-    if is_remote:
-        formats.extend([{"type": "json_object"}, None])
-
-    fmt_index = 0
-    effective_max_tokens = max(max_tokens, REMOTE_PREP_MIN_MAX_TOKENS) if is_remote else max_tokens
-    last_err: Exception | None = None
-    for attempt in range(2):
-        attempt_messages = list(messages)
-        if attempt == 1:
-            attempt_messages.append(
-                ChatMessage(
-                    role="user",
-                    content=(
-                        "Your previous reply was not valid JSON matching the required schema. "
-                        "Return ONLY a single valid JSON object matching every required field."
-                    ),
-                )
-            )
-
-        while True:
-            req = LLMRequest(
-                messages=attempt_messages,
-                max_tokens=effective_max_tokens,
-                temperature=0.2,
-                enable_thinking=PREP_ENABLE_THINKING,
-                response_format=formats[fmt_index],
-            )
-            try:
-                resp = await llm_provider.complete(req)
-                break
-            except ProviderUnavailableError as exc:
-                can_fallback = (
-                    is_remote
-                    and "400" in str(exc)
-                    and fmt_index + 1 < len(formats)
-                )
-                if can_fallback:
-                    fmt_index += 1
-                    continue
-                raise
-
-        if not resp.text.strip():
-            last_err = ValueError(
-                f"Response content was empty (thinking tokens exhausted max_tokens={effective_max_tokens})"
-                if resp.had_think_leak
-                else "Response did not contain a valid JSON object"
-            )
-            if is_remote:
-                effective_max_tokens = max(effective_max_tokens, REMOTE_PREP_RETRY_MAX_TOKENS)
-                if fmt_index + 1 < len(formats):
-                    fmt_index += 1
-            continue
-
-        try:
-            data = _extract_json_object(resp.text)
-            return model_cls.model_validate(data)
-        except (ValueError, ValidationError) as exc:
-            last_err = exc
-
-    raise ProviderUnavailableError(
-        f"LLM failed to produce valid {pass_name} JSON for '{lecture_title}': {last_err}"
-    )
-
-
 async def build_outline(
     chunks: list[str],
     *,
@@ -217,14 +134,15 @@ async def build_outline(
         ChatMessage(role="system", content=system_prompt),
         ChatMessage(role="user", content=f"LECTURE: {lecture_title}\n\nPART DIGESTS:\n{digests}"),
     ]
-    return await _complete_structured(
+    return await complete_structured(
         llm_provider,
         messages,
         max_tokens=OUTLINE_MAX_TOKENS,
         schema_name="lesson_outline",
         model_cls=LessonOutline,
-        lecture_title=lecture_title,
+        context_label=lecture_title,
         pass_name="outline",
+        enable_thinking=PREP_ENABLE_THINKING,
     )
 
 
@@ -249,14 +167,15 @@ async def expand_objective(
         f"PREREQUISITES FROM OUTLINE: {', '.join(item.prerequisites) or 'none'}\n\n"
         f"MATERIAL:\n{material}"
     )
-    raw = await _complete_structured(
+    raw = await complete_structured(
         llm_provider,
         [ChatMessage(role="system", content=system_prompt), ChatMessage(role="user", content=user_prompt)],
         max_tokens=OBJECTIVE_MAX_TOKENS,
         schema_name="lesson_objective",
         model_cls=RawObjective,
-        lecture_title=lecture_title,
+        context_label=lecture_title,
         pass_name=f"objective {number}",
+        enable_thinking=PREP_ENABLE_THINKING,
     )
     title = raw.title.strip() or item.title.strip() or f"Objective {number}"
     steps = [
