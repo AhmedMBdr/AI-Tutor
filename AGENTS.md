@@ -22,6 +22,7 @@
 6. **Context & Vault Isolation:** Cap live tutoring prompts at 3,500–4,500 active tokens and trigger automatic Obsidian handoff at ~75% budget. Write only inside `<Vault>/AI-Tutor/`—never touch any other Obsidian folders.
 7. **STT & Provider Registry:** Keep LLM, Vision, STT, and TTS behind swappable $0 offline-first provider interfaces. Default STT is English (`faster-whisper` `small.en`, CPU `int8`); keep `ar-EG` (`moeshawky/faster-whisper-small-egyptian-arabic`) wired in the registry and surface a clean `ModelNotInstalledError` until downloaded.
 8. **Single-User Localhost:** Skip authentication, RBAC, and multi-tenancy boilerplate. Never commit `backend/config.local.json`, `backend/.venv/`, or `frontend/node_modules/`.
+9. **File size budget:** Non-test source files stay ≤400 lines (React components ≤250). Split by responsibility; `backend/tests/test_file_size_budget.py` enforces it.
 
 ## Execution Workflow
 - Follow the phased order in `docs/plans/2026-12-26-local-ai-tutor-implementation-plan.md`, starting with **Phase 0 (`spikes/`)** before scaffolding the full app.
