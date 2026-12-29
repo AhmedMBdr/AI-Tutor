@@ -245,7 +245,7 @@ describe("WhiteboardLayoutEngine golden fixtures", () => {
       }
 
       expect(fs.existsSync(fixturePath)).toBe(true);
-      const expected = fs.readFileSync(fixturePath, "utf8");
+      const expected = fs.readFileSync(fixturePath, "utf8").replace(/\r\n/g, "\n");
       expect(serialized).toBe(expected);
     });
   }
