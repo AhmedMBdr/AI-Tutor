@@ -73,8 +73,11 @@ def save_board(
 def load_board(filename: str, store: SettingsStoreDep) -> dict[str, Any]:
     vm = _get_vault_manager(store)
     try:
-        return vm.read_board(filename)
+        scene = vm.read_board(filename)
     except VaultNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except VaultPathEscapeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if scene is None:
+        raise HTTPException(status_code=422, detail=f"Board file is corrupt: {filename}")
+    return scene

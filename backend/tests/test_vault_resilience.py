@@ -3,9 +3,12 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from fastapi.testclient import TestClient
 import pytest
 
+from app.api.system import get_settings_store
 from app.config import SettingsStore
+from app.main import app
 from app.models.settings import AppSettings
 from app.session.orchestrator import SessionRegistry
 from app.session.quiz_manager import QuizManager
@@ -244,3 +247,23 @@ def test_corrupt_telemetry_board_and_exam_alignment_degrade_gracefully(
     # Schema-invalid JSON object also returns None safely
     align_path.write_text('{"objective_quizzes": "not-a-dict"}', encoding="utf-8")
     assert store.read_lecture_exam_alignment("os-01") is None
+
+
+def test_get_corrupt_board_returns_422_instead_of_500(tmp_path: Path) -> None:
+    vault = VaultManager(tmp_path)
+    vault.ensure_structure()
+    corrupt_board = vault._safe_path("boards", "broken.excalidraw")
+    corrupt_board.write_text("{not valid json", encoding="utf-8")
+
+    settings_store = SettingsStore(tmp_path / "config.local.json")
+    settings_store.save(AppSettings(obsidian_vault_path=str(tmp_path)))
+
+    app.dependency_overrides[get_settings_store] = lambda: settings_store
+    try:
+        with TestClient(app) as client:
+            resp = client.get("/api/boards/broken.excalidraw")
+    finally:
+        app.dependency_overrides.pop(get_settings_store, None)
+
+    assert resp.status_code == 422
+    assert "broken.excalidraw" in resp.json()["detail"]
