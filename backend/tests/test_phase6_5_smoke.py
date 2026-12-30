@@ -291,25 +291,31 @@ async def test_live_phase6_5_prep_and_turn_smoke(tmp_path: Path) -> None:
         assert final.stage_timings_ms.get("extract_ms", 999999.0) < 20000.0
         assert final.stage_timings_ms.get("total_prep_ms", 999999.0) < 45000.0
 
-        # Exercise one real-server live turn over WS and verify telemetry.
+        # Exercise one real-server live turn over WS using a fresh ProviderRegistry
+        # bound to TestClient's event loop to avoid cross-loop httpx.AsyncClient reuse.
         live_sessions = SessionRegistry(live_store)
+        ws_providers = ProviderRegistry(settings_copy)
         prev_overrides = app.dependency_overrides.copy()
         app.dependency_overrides[get_session_registry] = lambda: live_sessions
-        app.dependency_overrides[get_ws_provider_registry] = lambda: providers
+        app.dependency_overrides[get_ws_provider_registry] = lambda: ws_providers
         try:
             with TestClient(app) as client:
-                created = client.post(
-                    "/api/sessions",
-                    json={"lecture_slug": final.lecture_slug, "language": "en"},
-                )
-                assert created.status_code == 200, f"Session create failed: {created.text}"
-                sid = created.json()["session_id"]
-                with client.websocket_connect(f"/ws/session/{sid}") as ws:
-                    assert ws.receive_json()["type"] == "SESSION_STATE"
-                    ws.send_json(
-                        {"type": "USER_TEXT", "text": "Introduce the first objective briefly."}
+                try:
+                    created = client.post(
+                        "/api/sessions",
+                        json={"lecture_slug": final.lecture_slug, "language": "en"},
                     )
-                    msgs = _receive_until(ws, "TURN_DONE")
+                    assert created.status_code == 200, f"Session create failed: {created.text}"
+                    sid = created.json()["session_id"]
+                    with client.websocket_connect(f"/ws/session/{sid}") as ws:
+                        assert ws.receive_json()["type"] == "SESSION_STATE"
+                        ws.send_json(
+                            {"type": "USER_TEXT", "text": "Introduce the first objective briefly."}
+                        )
+                        msgs = _receive_until(ws, "TURN_DONE")
+                finally:
+                    assert client.portal is not None
+                    client.portal.call(ws_providers.aclose)
 
             started = next(m for m in msgs if m["type"] == "TURN_STARTED")
             done = next(m for m in msgs if m["type"] == "TURN_DONE")
