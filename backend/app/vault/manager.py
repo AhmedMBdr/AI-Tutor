@@ -366,8 +366,11 @@ class VaultManager:
             return []
         try:
             data, _ = parse_frontmatter_tolerant(diagrams_path.read_text(encoding="utf-8"))
-            return [DiagramDescription.model_validate(item) for item in data.get("diagrams", [])]
-        except (VaultError, ValidationError, ValueError, OSError) as exc:
+            raw_items = data.get("diagrams")
+            if not isinstance(raw_items, list):
+                return []
+            return [DiagramDescription.model_validate(item) for item in raw_items]
+        except (VaultError, ValidationError, ValueError, TypeError, OSError) as exc:
             logger.warning("Ignoring corrupt diagrams.md for lecture %s: %s", slug, exc)
             return []
 

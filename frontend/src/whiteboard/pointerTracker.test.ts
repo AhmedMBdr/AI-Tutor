@@ -335,4 +335,84 @@ describe("pointerTracker", () => {
     expect(summary).toContain("Row 2 [1|9|1]");
     expect(estimateBoardTokens(summary)).toBeLessThan(300);
   });
+
+  it("collapses mermaid_part to diagramId in hitTest, selection, and board summary, and skips highlight_frame", () => {
+    const part1 = makeRect({
+      id: "diag_flow__r0",
+      x: 100,
+      y: 100,
+      width: 140,
+      height: 60,
+      customData: {
+        semanticId: "diag_flow__r0",
+        diagramId: "diag_flow",
+        label: "Packet Flow",
+        kind: "mermaid_part",
+      },
+    });
+    const part2 = makeRect({
+      id: "diag_flow__r1",
+      x: 280,
+      y: 100,
+      width: 140,
+      height: 60,
+      customData: {
+        semanticId: "diag_flow__r1",
+        diagramId: "diag_flow",
+        label: "Packet Flow",
+        kind: "mermaid_part",
+      },
+    });
+    const partArrow = makeArrow({
+      id: "diag_flow__a0",
+      x: 240,
+      y: 130,
+      points: [
+        [0, 0],
+        [40, 0],
+      ],
+      customData: {
+        semanticId: "diag_flow__a0",
+        diagramId: "diag_flow",
+        label: "Packet Flow",
+        kind: "mermaid_part",
+      },
+    });
+    const highlightFrame = makeRect({
+      id: "hl_diag_flow",
+      x: 110,
+      y: 110,
+      width: 80,
+      height: 40,
+      customData: {
+        semanticId: "hl_diag_flow",
+        label: "Highlight",
+        kind: "highlight_frame",
+      },
+    });
+    const elements = [part1, part2, partArrow, highlightFrame];
+
+    // Hit-testing inside both highlightFrame and part1 skips highlight_frame and returns canonical diagramId.
+    expect(hitTestPointer(130, 125, elements)).toEqual({
+      semanticId: "diag_flow",
+      label: "Packet Flow",
+      kind: "mermaid_part",
+    });
+
+    // Selection resolves mermaid_part to diagramId and ignores highlight_frame.
+    expect(getSelectedSemanticElement(elements, { diag_flow__r1: true })).toEqual({
+      semanticId: "diag_flow",
+      label: "Packet Flow",
+      kind: "mermaid_part",
+    });
+    expect(getSelectedSemanticElement(elements, { hl_diag_flow: true })).toBeNull();
+
+    // Board summary deduplicates all mermaid_part entries into one diagramId and omits highlight_frame.
+    const summary = getVisibleBoardSummary(elements);
+    expect(summary).toContain("Packet Flow (diag_flow)");
+    expect(summary.match(/diag_flow/g)?.length).toBe(1);
+    expect(summary).not.toContain("diag_flow__");
+    expect(summary).not.toContain("hl_diag_flow");
+    expect(summary).not.toContain("Highlight");
+  });
 });

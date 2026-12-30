@@ -426,7 +426,70 @@ def test_turn_seq_is_strictly_monotonic_across_turns(tmp_path: Path) -> None:
                 ws.send_json({"type": "USER_TEXT", "text": ""})
                 err_msg = ws.receive_json()
                 assert err_msg["type"] == "ERROR"
+                assert err_msg["turn_seq"] == 3
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_pre_turn_error_and_return_from_branch_advance_turn_seq(tmp_path: Path) -> None:
+    import base64
+
+    class _EmptySTT(STTProvider):
+        @property
+        def provider_id(self) -> str:
+            return "faster_whisper_cpu"
+
+        async def transcribe(
+            self, audio_bytes: bytes, language: str = "en", filename: str = "audio.wav"
+        ) -> STTResult:
+            return STTResult(text="", language=language, duration_s=0.2)
+
+    store = _seed_vault(tmp_path)
+    turn1_json = (
+        '{"topic":"Paging","beats":[{"beat_id":"b1","speech_text":"Opening branch.",'
+        '"actions":[{"type":"open_branch","title":"Offsets"},'
+        '{"type":"add_node","id":"off","kind":"box","label":"Offset"}]}]}'
+    )
+    llm = _ScriptedLLM([turn1_json])
+    tts = _TimedTTSProvider(provider_id_name="edge_tts")
+    session_registry = SessionRegistry(store)
+    provider_registry = _FakeProviderRegistry(llm, tts, _EmptySTT())
+
+    app.dependency_overrides[get_session_registry] = lambda: session_registry
+    app.dependency_overrides[get_ws_provider_registry] = lambda: provider_registry
+    try:
+        with TestClient(app) as client:
+            session_id = client.post(
+                "/api/sessions", json={"lecture_slug": "os-paging", "language": "en"}
+            ).json()["session_id"]
+            with client.websocket_connect(f"/ws/session/{session_id}") as ws:
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+
+                ws.send_json({"type": "START_OBJECTIVE"})
+                turn1_msgs = _receive_until(ws, "TURN_DONE")
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+                assert all(m["turn_seq"] == 1 for m in turn1_msgs)
+
+                # Voice barge-in hits empty_transcript after Turn #1 -> must advance turn_seq to 2.
+                ws.send_json({"type": "CANCEL_TURN"})
+                ws.send_json(
+                    {
+                        "type": "USER_VOICE_AUDIO",
+                        "audio_b64": base64.b64encode(b"RIFFdata").decode("ascii"),
+                        "filename": "speech.wav",
+                    }
+                )
+                err_msg = ws.receive_json()
+                assert err_msg["type"] == "ERROR"
+                assert err_msg["code"] == "empty_transcript"
                 assert err_msg["turn_seq"] == 2
+
+                # RETURN_FROM_BRANCH must also advance turn_seq past 2 -> 3.
+                ws.send_json({"type": "RETURN_FROM_BRANCH"})
+                branch_closed = ws.receive_json()
+                assert branch_closed["type"] == "BRANCH_CLOSED"
+                assert branch_closed["turn_seq"] == 3
+                assert ws.receive_json()["type"] == "SESSION_STATE"
     finally:
         app.dependency_overrides.clear()
 

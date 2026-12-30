@@ -97,7 +97,7 @@ class SessionSocketHandler:
         await self.safe_send(
             {
                 "type": "ERROR",
-                "turn_seq": self.orchestrator.current_turn_seq,
+                "turn_seq": self.orchestrator.next_turn_seq(),
                 "code": code,
                 "message": message,
                 "recoverable": True,
@@ -294,7 +294,7 @@ class SessionSocketHandler:
             await self.safe_send(
                 {
                     "type": "BRANCH_CLOSED",
-                    "turn_seq": self.orchestrator.current_turn_seq,
+                    "turn_seq": self.orchestrator.next_turn_seq(),
                     "branch": closed.model_dump(mode="json"),
                     "duration_s": round(duration_s, 3),
                 }

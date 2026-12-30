@@ -12,6 +12,7 @@ from typing import Any
 import uuid
 
 from app.models.dsl import Beat, get_tutor_turn_json_schema, repair_json_text, sanitize_single_beat, sanitize_tutor_turn
+from app.models.dsl_sanitizer import MAX_BEATS_PER_TURN
 from app.providers.base import LLMProvider, LLMRequest, LLMStreamChunk, ReasoningMode, TTSResult, json_schema_format
 from app.providers.errors import ModelNotInstalledError, ProviderCancelledError, ProviderUnavailableError
 from app.providers.registry import ProviderRegistry
@@ -124,6 +125,13 @@ class IncrementalBeatExtractor:
                 break
             if self._scan_buf[0] != "{":
                 self._beats_closed = True
+                break
+            if self._emitted_count >= MAX_BEATS_PER_TURN:
+                self._beats_closed = True
+                self._scan_buf = ""
+                self.warnings.append(
+                    f"Applied beat cap: kept first {MAX_BEATS_PER_TURN} beats (truncated remaining streamed beats)"
+                )
                 break
 
             depth = 0

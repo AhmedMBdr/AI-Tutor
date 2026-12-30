@@ -568,4 +568,120 @@ describe("BeatQueue, Monotonic Turn Guards, WS Close & Quiz Stabilization", () =
     expect(engine.getNodes().map((n) => n.semanticId)).toEqual(["tlb_box"]);
     expect(audioPlayer.playBeatSpeech).toHaveBeenCalledWith("b2", "Fast TLB beat", 0, "t2");
   });
+
+  it("test_voice_barge_in_pre_turn_error_with_advanced_turn_seq_recovers_from_thinking", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const audioPlayer = createFakeAudioPlayer();
+    const useStore = createSessionStore({
+      audioPlayer,
+      createWebSocket: () => {
+        const ws = new FakeWebSocket();
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot()),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot()),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    // Turn #1 completes with turn_seq=1.
+    ws.receive({ type: "TURN_STARTED", turn_id: "t1", turn_seq: 1 } as ServerWsMessage);
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      turn_seq: 1,
+      beat_id: "b1",
+      beat: { beat_id: "b1", speech_text: "Hello", actions: [], pause_ms: 0 },
+    } as ServerWsMessage);
+    ws.receive({ type: "TURN_DONE", turn_id: "t1", turn_seq: 1, objective_complete: false } as ServerWsMessage);
+    await flushAsync();
+
+    // Voice barge-in raises minAcceptedTurnSeq to 2 and enters thinking after audio upload.
+    useStore.getState().beginVoiceBargeIn("ptt");
+    useStore.getState().completeVoiceBargeIn("UklGRg==");
+    expect(useStore.getState().status).toBe("thinking");
+
+    // Pre-turn empty_transcript ERROR with advanced turn_seq=2 must not be dropped.
+    ws.receive({
+      type: "ERROR",
+      turn_seq: 2,
+      code: "empty_transcript",
+      message: "No speech detected.",
+      recoverable: true,
+    } as ServerWsMessage);
+
+    expect(useStore.getState().status).toBe("idle");
+    expect(useStore.getState().lastError).toBe("No speech detected.");
+    expect(useStore.getState().activeVoiceCapture).toBeNull();
+  });
+
+  it("test_quiz_submitting_gates_interrupt_send_text_and_voice_barge_in", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const audioPlayer = createFakeAudioPlayer();
+    const useStore = createSessionStore({
+      audioPlayer,
+      createWebSocket: () => {
+        const ws = new FakeWebSocket();
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot({ mode: "quiz" })),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot({ mode: "quiz" })),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    ws.receive({
+      type: "QUIZ_STARTED",
+      objective_number: 1,
+      quiz_prompt: "Choose the answer",
+      items: [
+        {
+          item_id: "q1",
+          format: "mcq",
+          source: "exam_matched",
+          exam_question_id: "e1",
+          prompt: "Which?",
+          options: [{ label: "A", text: "TLB" }],
+          rubric: [],
+          explanation_hint: "",
+          starter_actions: [],
+        },
+      ],
+      current_index: 0,
+      vision_available: true,
+      exam_alignment_mode: "none",
+      exam_title: "",
+      lesson_board_filename: null,
+    });
+    useStore.getState().submitQuizAnswer({ selectedOption: "A" });
+    expect(useStore.getState().quiz?.submitting).toBe(true);
+
+    ws.sent.length = 0;
+    useStore.getState().interruptAndSendText("Wait a second");
+    useStore.getState().requestRedrawSimpler();
+    useStore.getState().beginVoiceBargeIn("ptt");
+    useStore.getState().beginVoiceBargeIn("vad");
+
+    expect(ws.sent).toEqual([]);
+    expect(useStore.getState().quiz?.submitting).toBe(true);
+    expect(useStore.getState().activeVoiceCapture).toBeNull();
+  });
 });

@@ -267,3 +267,16 @@ def test_get_corrupt_board_returns_422_instead_of_500(tmp_path: Path) -> None:
 
     assert resp.status_code == 422
     assert "broken.excalidraw" in resp.json()["detail"]
+
+
+def test_read_diagram_descriptions_handles_null_and_scalar_diagrams(tmp_path: Path) -> None:
+    vault = VaultManager(tmp_path)
+    vault.ensure_structure()
+    _make_lecture(vault, "os-01")
+    diagrams_path = vault._safe_path("lectures", "os-01", "diagrams.md")
+
+    diagrams_path.write_text("---\ndiagrams:\n---\n\n# Diagrams\n", encoding="utf-8")
+    assert vault.read_diagram_descriptions("os-01") == []
+
+    diagrams_path.write_text('---\ndiagrams: "not-a-list"\n---\n\n# Diagrams\n', encoding="utf-8")
+    assert vault.read_diagram_descriptions("os-01") == []

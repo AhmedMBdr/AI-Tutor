@@ -91,7 +91,7 @@ class _GradeCtx:
             [ChatMessage(role="system", content=system_prompt), ChatMessage(role="user", content=user_content)],
             max_tokens=max_tokens, schema_name=prompt_name, model_cls=model_cls,
             context_label=self.item.item_id, pass_name=prompt_name, enable_thinking=False,
-            temperature=temperature, cancel_event=self.cancel_event,
+            reasoning_mode="off", temperature=temperature, cancel_event=self.cancel_event,
         )
 
 

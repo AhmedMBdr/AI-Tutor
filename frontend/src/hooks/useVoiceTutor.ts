@@ -233,6 +233,7 @@ export function useVoiceTutor(
       !state.sessionId ||
       state.snapshot?.mode === "ended" ||
       !state.wsConnected ||
+      state.quiz?.submitting ||
       pttHeldRef.current
     ) {
       return;

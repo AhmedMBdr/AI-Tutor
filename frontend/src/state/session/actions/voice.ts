@@ -101,6 +101,9 @@ export function createVoiceActions(
     },
 
     beginVoiceBargeIn: (source: "vad" | "ptt") => {
+      if (get().quiz?.submitting) {
+        return;
+      }
       if (get().activeVoiceCapture === source && get().status === "listening") {
         return;
       }

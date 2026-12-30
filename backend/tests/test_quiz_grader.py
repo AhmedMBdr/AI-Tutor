@@ -845,3 +845,66 @@ def test_student_elements_summary_preserves_spatial_coords_and_ar_eg_feedback_lo
     )
     assert isinstance(sa_res, QuizGradeResult)
     assert received_events == [cancel_ev]
+
+
+def test_live_quiz_grading_forces_reasoning_mode_off() -> None:
+    obj = _sample_objective()
+    llm = FakeLLM(
+        [
+            json.dumps(
+                {
+                    "passed": True,
+                    "feedback": "Accurate summary.",
+                    "mistake_notes": [],
+                    "answering_style_notes": "Concise",
+                }
+            ),
+            json.dumps(
+                {
+                    "explanation": "Option A is the command interpreter.",
+                    "answering_style_notes": "Confused kernel and shell.",
+                }
+            ),
+        ]
+    )
+    short_item = QuizItem(
+        item_id="obj-01-sa-reason",
+        format="short_answer",
+        source="exam_style_generated",
+        prompt="What is the shell's role?",
+        rubric=["Command interpreter"],
+    )
+    mcq_item = QuizItem(
+        item_id="obj-01-mcq-reason",
+        format="mcq",
+        source="exam_matched",
+        prompt="Which component interprets user commands?",
+        options=[ExamOption(label="A", text="Shell"), ExamOption(label="B", text="MMU")],
+        correct_answer="A",
+    )
+
+    sa_res = asyncio.run(
+        grade_quiz_submission(
+            item=short_item,
+            objective=obj,
+            language="en",
+            llm_provider=llm,
+            vision_provider=None,
+            text_answer="The shell interprets user commands.",
+        )
+    )
+    mcq_res = asyncio.run(
+        grade_quiz_submission(
+            item=mcq_item,
+            objective=obj,
+            language="en",
+            llm_provider=llm,
+            vision_provider=None,
+            selected_option="B",
+        )
+    )
+    assert isinstance(sa_res, QuizGradeResult) and sa_res.passed is True
+    assert isinstance(mcq_res, QuizGradeResult) and mcq_res.passed is False
+    assert len(llm.requests) == 2
+    assert all(req.reasoning_mode == "off" for req in llm.requests)
+    assert all(req.enable_thinking is False for req in llm.requests)

@@ -92,6 +92,9 @@ export function createLessonActions(
     },
 
     interruptAndSendText: (rawText: string) => {
+      if (get().quiz?.submitting) {
+        return;
+      }
       const text = rawText.trim();
       if (!text) {
         return;
