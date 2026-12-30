@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
 from app.prep.text_utils import _extract_json_object
 from app.providers.base import ChatMessage, LLMProvider, LLMRequest, ReasoningMode, json_schema_format
-from app.providers.errors import ProviderUnavailableError
+from app.providers.errors import ProviderCancelledError, ProviderUnavailableError
 
 THINK_LEAK_RETRY_BONUS: int = 1024
 THINK_LEAK_RETRY_MAX_TOKENS: int = 4096
@@ -26,6 +27,7 @@ async def complete_structured(
     enable_thinking: bool = False,
     reasoning_mode: ReasoningMode | None = None,
     temperature: float = 0.2,
+    cancel_event: asyncio.Event | None = None,
 ) -> _T:
     """Call an LLM with strict JSON schema, 400 format fallback, and 1 validation retry."""
     schema_fmt = json_schema_format(schema_name, model_cls.model_json_schema())
@@ -53,6 +55,8 @@ async def complete_structured(
             )
 
         while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise ProviderCancelledError("Structured LLM call cancelled.")
             req = LLMRequest(
                 messages=attempt_messages,
                 max_tokens=effective_max_tokens,
@@ -62,7 +66,7 @@ async def complete_structured(
                 response_format=formats[fmt_index],
             )
             try:
-                resp = await llm_provider.complete(req)
+                resp = await llm_provider.complete(req, cancel_event=cancel_event)
                 break
             except ProviderUnavailableError as exc:
                 can_fallback = (

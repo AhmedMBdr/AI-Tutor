@@ -348,6 +348,9 @@ class TurnRunner:
         if cancel_event.is_set():
             return False
 
+        if self._orchestrator.mode == "quiz" and beat.actions:
+            beat = beat.model_copy(update={"actions": []})
+
         branch_event = self._orchestrator.record_committed_beat(beat)
         if branch_event is not None:
             if branch_event["event"] == "branch_opened":

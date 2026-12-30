@@ -128,6 +128,7 @@ class SessionSocketHandler:
 
     async def _cancel_active_work(self) -> None:
         await self.cancel_pending_voice()
+        await self.quiz.cancel_active_quiz_task()
         await self.runner.cancel_active_turn()
 
     async def _handle_voice_turn(
@@ -361,4 +362,5 @@ class SessionSocketHandler:
             pass
         finally:
             await self.cancel_pending_voice(teardown_timeout_s=0.05)
+            await self.quiz.cancel_active_quiz_task()
             await self.runner.aclose()
