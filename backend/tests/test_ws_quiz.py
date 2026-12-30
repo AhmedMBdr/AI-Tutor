@@ -385,6 +385,7 @@ def test_ws_voice_finish_emits_quiz_finish_requested(tmp_path: Path) -> None:
                 ws.send_json({"type": "USER_VOICE_AUDIO", "audio_b64": _FAKE_WAV_B64})
                 en_msgs = _receive_until(ws, "QUIZ_FINISH_REQUESTED")
                 assert [m["type"] for m in en_msgs] == ["VOICE_TRANSCRIPT", "QUIZ_FINISH_REQUESTED"]
+                assert isinstance(en_msgs[1].get("turn_seq"), int)
                 assert en_msgs[1]["item_id"] == "obj-01-q1"
                 assert en_msgs[1]["transcript"] == "I'm finished"
                 assert len(llm.stream_requests) == 0
@@ -487,6 +488,7 @@ def test_ws_submit_mcq_logs_dual_telemetry_and_emits_tts(tmp_path: Path) -> None
                 retry_ready = ws.receive_json()
                 assert ws.receive_json()["type"] == "SESSION_STATE"
                 assert retry_ready["type"] == "QUIZ_ITEM_READY"
+                assert isinstance(retry_ready.get("turn_seq"), int)
                 assert retry_ready["is_retry"] is True
                 assert retry_ready["current_index"] == 0
                 assert "correct_answer" not in retry_ready["item"]
@@ -570,6 +572,7 @@ def test_ws_submit_drawing_no_vision_verbal_walkthrough_flow(tmp_path: Path) -> 
                 )
                 fallback_msg = ws.receive_json()
                 assert fallback_msg["type"] == "QUIZ_NEEDS_VERBAL_WALKTHROUGH"
+                assert isinstance(fallback_msg.get("turn_seq"), int)
                 assert fallback_msg["item_id"] == item_id
                 assert "mmproj" in fallback_msg["reason"]
                 assert fallback_msg["prompt"]
@@ -690,6 +693,7 @@ def test_ws_exit_quiz_restores_objective_complete_mode(tmp_path: Path) -> None:
             session_id = client.post(
                 "/api/sessions", json={"lecture_slug": "os-paging", "language": "en"}
             ).json()["session_id"]
+            session_registry.get_session(session_id).mode = "objective_complete"
 
             with client.websocket_connect(f"/ws/session/{session_id}") as ws:
                 assert ws.receive_json()["type"] == "SESSION_STATE"
@@ -893,5 +897,278 @@ def test_ws_start_objective_mid_quiz_closes_quiz_and_resets_mode(tmp_path: Path)
                 assert orch.current_objective_index == 1
                 assert orch.mode == "main"
                 assert orch.quiz_manager.active is None
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_exit_quiz_interrupts_slow_grading_without_blocking_ws_loop(tmp_path: Path) -> None:
+    import time
+
+    _, store = _seed_quiz_vault(tmp_path, with_alignment=True)
+
+    class _SlowLLM(_FakeLLM):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = asyncio.Event()
+            self.received_cancel_events: list[asyncio.Event | None] = []
+
+        async def complete(
+            self, request: LLMRequest, cancel_event: asyncio.Event | None = None
+        ) -> LLMResponse:
+            self.received_cancel_events.append(cancel_event)
+            self.started.set()
+            await asyncio.sleep(5.0)
+            return LLMResponse(
+                text='{"explanation":"stale","answering_style_notes":"stale"}',
+                completion_tokens=10,
+                model="local",
+            )
+
+    llm = _SlowLLM()
+    tts = _FakeTTS()
+    stt = _FakeSTT(["unused"])
+    vision = _FakeVision(available=True)
+    session_registry = SessionRegistry(store)
+    providers = _FakeProviders(llm, tts, stt, vision)
+
+    app.dependency_overrides[get_session_registry] = lambda: session_registry
+    app.dependency_overrides[get_ws_provider_registry] = lambda: providers
+    try:
+        with TestClient(app) as client:
+            session_id = client.post(
+                "/api/sessions", json={"lecture_slug": "os-paging", "language": "en"}
+            ).json()["session_id"]
+
+            with client.websocket_connect(f"/ws/session/{session_id}") as ws:
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+                ws.send_json({"type": "START_QUIZ"})
+                started = ws.receive_json()
+                assert started["type"] == "QUIZ_STARTED"
+                assert isinstance(started.get("turn_seq"), int)
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+
+                # Trigger wrong MCQ so grading calls slow LLM explanation.
+                ws.send_json(
+                    {"type": "SUBMIT_QUIZ", "item_id": "obj-01-q1", "selected_option": "A"}
+                )
+                time.sleep(0.05)
+                t0 = time.monotonic()
+                ws.send_json({"type": "EXIT_QUIZ"})
+                closed = ws.receive_json()
+                elapsed = time.monotonic() - t0
+                state = ws.receive_json()
+
+                assert closed["type"] == "QUIZ_CLOSED"
+                assert elapsed < 0.5, f"EXIT_QUIZ blocked WS loop for {elapsed:.2f}s"
+                assert llm.started.is_set()
+                assert llm.received_cancel_events and llm.received_cancel_events[0] is not None
+                assert llm.received_cancel_events[0].is_set()
+                assert isinstance(closed.get("turn_seq"), int)
+                assert closed["turn_seq"] > started["turn_seq"]
+                assert state["type"] == "SESSION_STATE"
+                assert state["snapshot"]["mode"] == "main"
+
+                # Verify no stale QUIZ_RESULT or QUIZ_FEEDBACK_AUDIO arrives afterwards.
+                ws.send_json({"type": "EXIT_QUIZ"})
+                follow_up = ws.receive_json()
+                assert follow_up["type"] == "QUIZ_CLOSED"
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+                assert tts.calls == []
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_quiz_hint_strips_whiteboard_and_branch_actions_server_side(tmp_path: Path) -> None:
+    _, store = _seed_quiz_vault(tmp_path, with_alignment=True)
+    hint_with_actions = json.dumps(
+        {
+            "beats": [
+                {
+                    "beat_id": "h-strip-1",
+                    "speech_text": "Remember that 4KB is 4096 bytes.",
+                    "actions": [
+                        {
+                            "type": "open_branch",
+                            "title": "Powers of Two",
+                        },
+                        {
+                            "type": "add_node",
+                            "id": "hint_leak",
+                            "kind": "note",
+                            "label": "Should be stripped",
+                        },
+                    ],
+                }
+            ]
+        }
+    )
+    llm = _FakeLLM(streams=[[hint_with_actions]])
+    tts = _FakeTTS()
+    stt = _FakeSTT(["unused"])
+    vision = _FakeVision(available=True)
+    session_registry = SessionRegistry(store)
+    providers = _FakeProviders(llm, tts, stt, vision)
+
+    app.dependency_overrides[get_session_registry] = lambda: session_registry
+    app.dependency_overrides[get_ws_provider_registry] = lambda: providers
+    try:
+        with TestClient(app) as client:
+            session_id = client.post(
+                "/api/sessions", json={"lecture_slug": "os-paging", "language": "en"}
+            ).json()["session_id"]
+            orch = session_registry.get_session(session_id)
+
+            with client.websocket_connect(f"/ws/session/{session_id}") as ws:
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+                ws.send_json({"type": "START_QUIZ"})
+                assert ws.receive_json()["type"] == "QUIZ_STARTED"
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+
+                ws.send_json({"type": "USER_TEXT", "text": "Give me a hint"})
+                msgs = _receive_until(ws, "TURN_DONE")
+                state = ws.receive_json()
+
+                beat_actions = [m for m in msgs if m["type"] == "BEAT_ACTIONS"]
+                assert len(beat_actions) == 1
+                assert beat_actions[0]["beat"]["actions"] == []
+                assert all(m["type"] != "BRANCH_OPENED" for m in msgs)
+                assert orch.mode == "quiz"
+                assert orch.branch_stack == []
+                assert state["snapshot"]["mode"] == "quiz"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_exit_quiz_restores_prior_mode_when_started_mid_objective_or_branch(
+    tmp_path: Path,
+) -> None:
+    from app.models.session import BranchRecord
+
+    single_mcq = [
+        QuizItem(
+            item_id="obj-01-q1",
+            format="mcq",
+            source="exam_matched",
+            exam_question_id="Q1",
+            prompt="How many offset bits are required for a 4KB page?",
+            options=[
+                ExamOption(label="A", text="10 bits"),
+                ExamOption(label="B", text="12 bits"),
+            ],
+            correct_answer="B",
+            rubric=["4KB = 2^12 bytes"],
+        )
+    ]
+    _, store = _seed_quiz_vault(tmp_path, with_alignment=True, items=single_mcq)
+    llm = _FakeLLM()
+    tts = _FakeTTS()
+    stt = _FakeSTT(["unused"])
+    vision = _FakeVision(available=True)
+    session_registry = SessionRegistry(store)
+    providers = _FakeProviders(llm, tts, stt, vision)
+
+    app.dependency_overrides[get_session_registry] = lambda: session_registry
+    app.dependency_overrides[get_ws_provider_registry] = lambda: providers
+    try:
+        with TestClient(app) as client:
+            session_id = client.post(
+                "/api/sessions", json={"lecture_slug": "os-paging", "language": "en"}
+            ).json()["session_id"]
+            orch = session_registry.get_session(session_id)
+
+            with client.websocket_connect(f"/ws/session/{session_id}") as ws:
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+                assert orch.mode == "main"
+
+                # 1. Started while mode=="main", exit without passing all -> restores "main".
+                ws.send_json({"type": "START_QUIZ"})
+                assert ws.receive_json()["type"] == "QUIZ_STARTED"
+                assert ws.receive_json()["snapshot"]["mode"] == "quiz"
+
+                ws.send_json({"type": "EXIT_QUIZ"})
+                assert ws.receive_json()["type"] == "QUIZ_CLOSED"
+                state1 = ws.receive_json()
+                assert state1["snapshot"]["mode"] == "main"
+                assert orch.mode == "main"
+
+                # 2. Started while mode=="branch", exit without passing all -> restores "branch".
+                orch.branch_stack.append(BranchRecord(branch_id="b1", title="Page size math"))
+                orch.mode = "branch"
+                ws.send_json({"type": "START_QUIZ"})
+                assert ws.receive_json()["type"] == "QUIZ_STARTED"
+                assert ws.receive_json()["snapshot"]["mode"] == "quiz"
+
+                ws.send_json({"type": "EXIT_QUIZ"})
+                assert ws.receive_json()["type"] == "QUIZ_CLOSED"
+                state2 = ws.receive_json()
+                assert state2["snapshot"]["mode"] == "branch"
+                assert orch.mode == "branch"
+
+                # 3. Started while mode=="main", pass ALL items -> EXIT_QUIZ sets "objective_complete".
+                orch.branch_stack.clear()
+                orch.mode = "main"
+                ws.send_json({"type": "START_QUIZ"})
+                started3 = ws.receive_json()
+                assert ws.receive_json()["snapshot"]["mode"] == "quiz"
+
+                ws.send_json(
+                    {"type": "SUBMIT_QUIZ", "item_id": "obj-01-q1", "selected_option": "B"}
+                )
+                res = ws.receive_json()
+                audio = ws.receive_json()
+                assert res["type"] == "QUIZ_RESULT"
+                assert res["passed"] is True
+                assert isinstance(res.get("turn_seq"), int)
+                assert res["turn_seq"] > started3["turn_seq"]
+                assert audio["type"] == "QUIZ_FEEDBACK_AUDIO"
+                assert audio.get("turn_seq") == res["turn_seq"]
+
+                ws.send_json({"type": "EXIT_QUIZ"})
+                closed3 = ws.receive_json()
+                state3 = ws.receive_json()
+                assert closed3["type"] == "QUIZ_CLOSED"
+                assert closed3["turn_seq"] > res["turn_seq"]
+                assert state3["snapshot"]["mode"] == "objective_complete"
+                assert orch.mode == "objective_complete"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_submit_quiz_rejects_mismatched_current_item_id(tmp_path: Path) -> None:
+    _, store = _seed_quiz_vault(tmp_path, with_alignment=True)
+    llm = _FakeLLM()
+    tts = _FakeTTS()
+    stt = _FakeSTT(["unused"])
+    vision = _FakeVision(available=True)
+    session_registry = SessionRegistry(store)
+    providers = _FakeProviders(llm, tts, stt, vision)
+
+    app.dependency_overrides[get_session_registry] = lambda: session_registry
+    app.dependency_overrides[get_ws_provider_registry] = lambda: providers
+    try:
+        with TestClient(app) as client:
+            session_id = client.post(
+                "/api/sessions", json={"lecture_slug": "os-paging", "language": "en"}
+            ).json()["session_id"]
+
+            with client.websocket_connect(f"/ws/session/{session_id}") as ws:
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+                ws.send_json({"type": "START_QUIZ"})
+                started = ws.receive_json()
+                assert started["current_index"] == 0
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+
+                # Submitting item 2 while current_index == 0 must be rejected.
+                ws.send_json(
+                    {
+                        "type": "SUBMIT_QUIZ",
+                        "item_id": "obj-01-q2",
+                        "verbal_walkthrough": "Skipping ahead",
+                    }
+                )
+                err = ws.receive_json()
+                assert err["type"] == "ERROR"
+                assert err["code"] == "invalid_quiz_item"
+                assert err["recoverable"] is True
     finally:
         app.dependency_overrides.clear()

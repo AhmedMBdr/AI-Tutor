@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Excalidraw } from "@excalidraw/excalidraw";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
@@ -39,13 +39,6 @@ interface ExcalidrawBoardProps {
   drawingMode?: boolean;
 }
 
-function applyDrawingMode(api: ExcalidrawImperativeAPI, enabled: boolean): void {
-  if (enabled) {
-    api.updateScene({ appState: { viewModeEnabled: false } });
-  }
-  api.setActiveTool?.({ type: enabled ? "freedraw" : "selection" });
-}
-
 function samePointed(a: PointedElement | null, b: PointedElement | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
@@ -58,8 +51,6 @@ export function ExcalidrawBoard({
   drawingMode,
 }: ExcalidrawBoardProps) {
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
-  const drawingModeRef = useRef<boolean | undefined>(drawingMode);
-  drawingModeRef.current = drawingMode;
   const selectedRef = useRef<PointedElement | null>(null);
   const hoveredRef = useRef<PointedElement | null>(null);
   const activeRef = useRef<PointedElement | null>(null);
@@ -80,19 +71,10 @@ export function ExcalidrawBoard({
   const handleApi = useCallback(
     (api: ExcalidrawImperativeAPI) => {
       apiRef.current = api;
-      if (drawingModeRef.current !== undefined) {
-        applyDrawingMode(api, drawingModeRef.current);
-      }
       onApiReady?.(api);
     },
     [onApiReady],
   );
-
-  useEffect(() => {
-    if (apiRef.current && drawingMode !== undefined) {
-      applyDrawingMode(apiRef.current, drawingMode);
-    }
-  }, [drawingMode]);
 
   const handlePointerUpdate = useCallback(
     (payload: { pointer: { x: number; y: number } }) => {

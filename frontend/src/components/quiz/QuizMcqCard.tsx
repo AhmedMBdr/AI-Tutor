@@ -77,14 +77,19 @@ export function QuizMcqCard({
       </p>
 
       {isMcq ? (
-        <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+        <div
+          role="radiogroup"
+          aria-label="Answer options"
+          style={{ display: "flex", flexDirection: "column", gap: "6px" }}
+        >
           {item.options.map((opt) => {
             const selected = selectedOption === opt.label;
             return (
               <button
                 key={opt.label}
                 type="button"
-                aria-pressed={selected}
+                role="radio"
+                aria-checked={selected}
                 disabled={submitting}
                 onClick={() => onSelectOption(opt.label)}
                 style={{
@@ -116,6 +121,7 @@ export function QuizMcqCard({
         </div>
       ) : (
         <textarea
+          aria-label="Short answer response"
           rows={3}
           value={textAnswer}
           disabled={submitting}

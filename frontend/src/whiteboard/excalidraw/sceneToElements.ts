@@ -5,6 +5,8 @@ import type {
   FontFamilyValues,
 } from "@excalidraw/excalidraw/element/types";
 import type { BinaryFileData, DataURL } from "@excalidraw/excalidraw/types";
+import { figureToSkeleton } from "./figureToSkeleton";
+import { mermaidToSkeletons } from "./mermaidToSkeletons";
 import type {
   SceneAnnotation,
   SceneEdge,
@@ -270,45 +272,74 @@ function annotationToSkeleton(item: SceneAnnotation): SemanticElementSkeleton {
   };
 }
 
+function resolveHighlightTargetId(
+  el: ExcalidrawElement,
+): { targetId: string; isTable: boolean } {
+  const cd = el.customData as Record<string, unknown> | undefined;
+  if (cd?.kind === "table_cell" && typeof cd.tableId === "string") {
+    return { targetId: cd.tableId, isTable: true };
+  }
+  if (cd?.kind === "mermaid_part" && typeof cd.diagramId === "string") {
+    return { targetId: cd.diagramId, isTable: false };
+  }
+  const targetId = typeof cd?.semanticId === "string" ? cd.semanticId : el.id;
+  return { targetId, isTable: cd?.kind === "table" };
+}
+
 function applyHighlightsToElements(
   elements: ExcalidrawElement[],
   highlights: SceneGraph["highlights"],
+  convert?: ConvertElementsFn,
 ): ExcalidrawElement[] {
   if (Object.keys(highlights).length === 0) {
     return elements;
   }
 
-  return elements.map((el) => {
+  const out: ExcalidrawElement[] = [];
+  for (const el of elements) {
     if (el.type === "text") {
-      return el;
+      out.push(el);
+      continue;
     }
     const cd = el.customData as Record<string, unknown> | undefined;
-    const isTableCell =
-      cd?.kind === "table_cell" && typeof cd.tableId === "string";
-    const targetId = isTableCell
-      ? (cd.tableId as string)
-      : typeof cd?.semanticId === "string"
-        ? cd.semanticId
-        : el.id;
+    if (cd?.kind === "highlight_frame") {
+      if (typeof cd.semanticId !== "string" || !highlights[cd.semanticId]) out.push(el);
+      continue;
+    }
+    const { targetId, isTable } = resolveHighlightTargetId(el);
     const styleName = highlights[targetId];
     if (!styleName) {
-      return el;
+      out.push(el);
+      continue;
     }
     const hl = getHighlightStyle(styleName);
-    if (isTableCell || cd?.kind === "table") {
-      return {
-        ...el,
-        strokeColor: hl.strokeColor,
-        strokeWidth: hl.strokeWidth,
-      } as ExcalidrawElement;
+    if (el.type === "image") {
+      const frame: SemanticElementSkeleton = {
+        type: "rectangle", id: `${el.id}__hl_frame`,
+        x: el.x - 6, y: el.y - 6, width: el.width + 12, height: el.height + 12,
+        strokeColor: hl.strokeColor, backgroundColor: "transparent", fillStyle: "solid",
+        strokeWidth: 3, roughness: 1, roundness: { type: 3 },
+        customData: {
+          semanticId: targetId,
+          label: typeof cd?.label === "string" ? cd.label : targetId,
+          kind: "highlight_frame",
+        },
+      };
+      out.push(...convertSemanticSkeletons([frame], convert), el);
+      continue;
     }
-    return {
+    if (isTable) {
+      out.push({ ...el, strokeColor: hl.strokeColor, strokeWidth: hl.strokeWidth } as ExcalidrawElement);
+      continue;
+    }
+    out.push({
       ...el,
       strokeColor: hl.strokeColor,
       backgroundColor: hl.backgroundColor,
       strokeWidth: hl.strokeWidth,
-    } as ExcalidrawElement;
-  });
+    } as ExcalidrawElement);
+  }
+  return out;
 }
 
 export function sceneToElements(
@@ -342,6 +373,12 @@ export function sceneToElements(
       case "annotation":
         skeletons.push(annotationToSkeleton(item));
         break;
+      case "mermaid":
+        skeletons.push(...mermaidToSkeletons(item, filesById));
+        break;
+      case "figure":
+        skeletons.push(figureToSkeleton(item, filesById));
+        break;
     }
   }
 
@@ -349,6 +386,7 @@ export function sceneToElements(
   const combined = applyHighlightsToElements(
     [...baseElements, ...converted],
     scene.highlights,
+    convert,
   );
   return {
     elements: combined,

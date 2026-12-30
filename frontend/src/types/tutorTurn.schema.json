@@ -171,7 +171,9 @@
                 "connect": "#/$defs/ConnectAction",
                 "highlight": "#/$defs/HighlightAction",
                 "open_branch": "#/$defs/OpenBranchAction",
-                "replace_simplified": "#/$defs/ReplaceSimplifiedAction"
+                "render_mermaid": "#/$defs/RenderMermaidAction",
+                "replace_simplified": "#/$defs/ReplaceSimplifiedAction",
+                "show_figure": "#/$defs/ShowFigureAction"
               },
               "propertyName": "type"
             },
@@ -190,6 +192,12 @@
               },
               {
                 "$ref": "#/$defs/AnnotateAction"
+              },
+              {
+                "$ref": "#/$defs/RenderMermaidAction"
+              },
+              {
+                "$ref": "#/$defs/ShowFigureAction"
               },
               {
                 "$ref": "#/$defs/ReplaceSimplifiedAction"
@@ -340,6 +348,64 @@
       "title": "OpenBranchAction",
       "type": "object"
     },
+    "RenderMermaidAction": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "type": {
+          "const": "render_mermaid",
+          "title": "Type",
+          "type": "string"
+        },
+        "zone": {
+          "anyOf": [
+            {
+              "enum": [
+                "header",
+                "left",
+                "center",
+                "right",
+                "bottom"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zone"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "code"
+      ],
+      "title": "RenderMermaidAction",
+      "type": "object"
+    },
     "ReplaceSimplifiedAction": {
       "additionalProperties": false,
       "properties": {
@@ -351,7 +417,9 @@
                 "add_table": "#/$defs/AddTableAction",
                 "annotate": "#/$defs/AnnotateAction",
                 "connect": "#/$defs/ConnectAction",
-                "highlight": "#/$defs/HighlightAction"
+                "highlight": "#/$defs/HighlightAction",
+                "render_mermaid": "#/$defs/RenderMermaidAction",
+                "show_figure": "#/$defs/ShowFigureAction"
               },
               "propertyName": "type"
             },
@@ -370,6 +438,12 @@
               },
               {
                 "$ref": "#/$defs/AnnotateAction"
+              },
+              {
+                "$ref": "#/$defs/RenderMermaidAction"
+              },
+              {
+                "$ref": "#/$defs/ShowFigureAction"
               }
             ]
           },
@@ -388,6 +462,64 @@
         "actions"
       ],
       "title": "ReplaceSimplifiedAction",
+      "type": "object"
+    },
+    "ShowFigureAction": {
+      "additionalProperties": false,
+      "properties": {
+        "figure_id": {
+          "minLength": 1,
+          "title": "Figure Id",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "type": {
+          "const": "show_figure",
+          "title": "Type",
+          "type": "string"
+        },
+        "zone": {
+          "anyOf": [
+            {
+              "enum": [
+                "header",
+                "left",
+                "center",
+                "right",
+                "bottom"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zone"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "figure_id"
+      ],
+      "title": "ShowFigureAction",
       "type": "object"
     }
   },

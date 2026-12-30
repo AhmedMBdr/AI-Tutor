@@ -117,18 +117,26 @@ export function useVoiceTutor(
         if (instance && controllerRef.current !== instance) {
           return;
         }
-        if (store.getState().activeVoiceCapture === src) {
+        const state = store.getState();
+        if (src === "vad" && state.quiz?.submitting) {
           return;
         }
-        store.getState().beginVoiceBargeIn(src);
+        if (state.activeVoiceCapture === src) {
+          return;
+        }
+        state.beginVoiceBargeIn(src);
       },
       onSpeechSegment: ({ audioB64 }) => {
         if (instance && controllerRef.current !== instance) {
           return;
         }
+        const state = store.getState();
+        if (state.quiz?.submitting && state.activeVoiceCapture === null) {
+          return;
+        }
         pttHeldRef.current = false;
         spaceKeyHeldRef.current = false;
-        store.getState().completeVoiceBargeIn(audioB64);
+        state.completeVoiceBargeIn(audioB64);
       },
       onCaptureCancelled: () => {
         if (instance && controllerRef.current !== instance) {
@@ -225,6 +233,7 @@ export function useVoiceTutor(
       !state.sessionId ||
       state.snapshot?.mode === "ended" ||
       !state.wsConnected ||
+      state.quiz?.submitting ||
       pttHeldRef.current
     ) {
       return;
@@ -303,7 +312,8 @@ export function useVoiceTutor(
         !controllerRef.current ||
         !state.sessionId ||
         state.snapshot?.mode === "ended" ||
-        !state.wsConnected
+        !state.wsConnected ||
+        state.quiz?.activeItem?.format === "whiteboard_draw"
       ) {
         return;
       }

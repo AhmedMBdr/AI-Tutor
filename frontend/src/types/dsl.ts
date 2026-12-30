@@ -38,12 +38,30 @@ export interface AnnotateAction {
   text: string;
 }
 
+export interface RenderMermaidAction {
+  type: "render_mermaid";
+  id: string;
+  code: string;
+  label?: string | null;
+  zone?: ZoneName | null;
+}
+
+export interface ShowFigureAction {
+  type: "show_figure";
+  id: string;
+  figure_id: string;
+  label?: string | null;
+  zone?: ZoneName | null;
+}
+
 export type LeafAction =
   | AddNodeAction
   | ConnectAction
   | AddTableAction
   | HighlightAction
-  | AnnotateAction;
+  | AnnotateAction
+  | RenderMermaidAction
+  | ShowFigureAction;
 
 export interface ReplaceSimplifiedAction {
   type: "replace_simplified";
@@ -84,4 +102,7 @@ export interface SemanticCustomData {
   tableId?: string;
   rowIndex?: number;
   colIndex?: number;
+  diagramId?: string;
+  figureId?: string;
+  figureAssetUrl?: string;
 }

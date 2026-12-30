@@ -133,10 +133,7 @@ def build_turn_instruction(
     if active_branch is not None:
         lines.append(f'Active side branch: "{active_branch.title}".')
     if pointed_element is not None:
-        lines.append(
-            f'Student pointed at "{pointed_element.label or pointed_element.semantic_id}" '
-            f"(id={pointed_element.semantic_id}, kind={pointed_element.kind or 'element'})."
-        )
+        lines.append(f"Pointed element id: {pointed_element.semantic_id}.")
 
     if user_text is None:
         wrap_up = (

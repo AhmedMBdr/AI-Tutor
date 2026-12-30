@@ -1,8 +1,9 @@
 import type { MicMode, ServerWsMessage } from "../../types/session";
 import type { QuizSlice } from "./actions/quiz";
 import type { BeatQueue } from "./beatQueue";
-import type { StoreCtx } from "./runtime";
+import { recordCancelledTurnId, type StoreCtx } from "./runtime";
 import type { TrackItems } from "./trackItems";
+import { ClientTurnTelemetry } from "./turnTelemetry";
 
 export type ServerMessageHandlerMap = {
   [K in ServerWsMessage["type"]]?: (
@@ -29,6 +30,8 @@ export function createServerMessageHandler(
     writePersistedMicMode,
     quizHandlers,
   } = deps;
+  const telemetry = new ClientTurnTelemetry();
+  let lastBeatByTurn: { turnId: string; beatId: string } | null = null;
 
   const handlers: ServerMessageHandlerMap = {
     SESSION_STATE: (msg) => {
@@ -66,10 +69,17 @@ export function createServerMessageHandler(
         return;
       }
       if (get().activeVoiceCapture !== null) {
-        rt.cancelledTurnIds.add(msg.turn_id);
+        recordCancelledTurnId(rt, msg.turn_id);
         return;
       }
+      const prevTurnId = get().activeTurnId;
+      if (prevTurnId !== null && prevTurnId !== msg.turn_id) {
+        recordCancelledTurnId(rt, prevTurnId);
+        cancelLocalTurn(false);
+      }
       rt.turnDonePending = null;
+      lastBeatByTurn = null;
+      telemetry.markTurnStarted(msg.turn_id);
       set((state) => ({
         activeTurnId: msg.turn_id,
         status: state.isPaused ? "paused" : "thinking",
@@ -87,11 +97,13 @@ export function createServerMessageHandler(
       ) {
         return;
       }
+      lastBeatByTurn = { turnId: msg.turn_id, beatId: msg.beat_id };
       rt.workQueue.push({
         kind: "beat",
         turnId: msg.turn_id,
         beat: msg.beat,
       });
+      telemetry.markFirstBeat(msg.turn_id);
       void drainWorkQueue();
     },
 
@@ -103,11 +115,13 @@ export function createServerMessageHandler(
         return;
       }
       audioPlayer.enqueueChunk({
+        turnId: msg.turn_id,
         beatId: msg.beat_id,
         audioB64: msg.audio_b64,
         mediaType: msg.media_type,
         chunkIndex: msg.chunk_index,
       });
+      telemetry.markFirstAudio(msg.turn_id);
     },
 
     BEAT_DONE: (msg) => {
@@ -117,7 +131,7 @@ export function createServerMessageHandler(
       ) {
         return;
       }
-      audioPlayer.markBeatAudioComplete(msg.beat_id);
+      audioPlayer.markBeatAudioComplete(msg.beat_id, msg.turn_id);
     },
 
     TURN_DONE: (msg) => {
@@ -127,6 +141,7 @@ export function createServerMessageHandler(
       ) {
         return;
       }
+      console.debug(telemetry.finishTurn(msg.turn_id, msg.timings));
       rt.turnDonePending = {
         turnId: msg.turn_id,
         objectiveComplete: msg.objective_complete,
@@ -135,7 +150,7 @@ export function createServerMessageHandler(
     },
 
     TURN_CANCELLED: (msg) => {
-      rt.cancelledTurnIds.add(msg.turn_id);
+      recordCancelledTurnId(rt, msg.turn_id);
       if (get().activeTurnId === msg.turn_id) {
         cancelLocalTurn(false);
         set({ status: get().isPaused ? "paused" : "idle" });
@@ -146,11 +161,7 @@ export function createServerMessageHandler(
       if (msg.turn_id && rt.cancelledTurnIds.has(msg.turn_id)) {
         return;
       }
-      if (
-        msg.turn_id &&
-        get().activeTurnId !== null &&
-        get().activeTurnId !== msg.turn_id
-      ) {
+      if (msg.turn_id && get().activeTurnId !== msg.turn_id) {
         return;
       }
       rt.workQueue.push({
@@ -165,11 +176,7 @@ export function createServerMessageHandler(
       if (msg.turn_id && rt.cancelledTurnIds.has(msg.turn_id)) {
         return;
       }
-      if (
-        msg.turn_id &&
-        get().activeTurnId !== null &&
-        get().activeTurnId !== msg.turn_id
-      ) {
+      if (msg.turn_id && get().activeTurnId !== msg.turn_id) {
         return;
       }
       rt.workQueue.push({
@@ -205,10 +212,39 @@ export function createServerMessageHandler(
     },
 
     ERROR: (msg) => {
+      rt.startingQuiz = false;
       if (msg.turn_id && rt.cancelledTurnIds.has(msg.turn_id)) {
         return;
       }
       if (msg.code === "tts_unavailable") {
+        const activeTurnId = get().activeTurnId;
+        const targetTurnId = msg.turn_id ?? activeTurnId ?? undefined;
+        if (!msg.turn_id || msg.turn_id === activeTurnId) {
+          const completed = new Set<string>();
+          const activeBeatId = get().activeBeatId;
+          if (activeBeatId) {
+            completed.add(activeBeatId);
+            audioPlayer.markBeatAudioComplete(activeBeatId, targetTurnId);
+          }
+          if (
+            lastBeatByTurn &&
+            (!targetTurnId || lastBeatByTurn.turnId === targetTurnId) &&
+            !completed.has(lastBeatByTurn.beatId)
+          ) {
+            completed.add(lastBeatByTurn.beatId);
+            audioPlayer.markBeatAudioComplete(lastBeatByTurn.beatId, targetTurnId);
+          }
+          for (const item of rt.workQueue) {
+            if (
+              item.kind === "beat" &&
+              (!targetTurnId || item.turnId === targetTurnId) &&
+              !completed.has(item.beat.beat_id)
+            ) {
+              completed.add(item.beat.beat_id);
+              audioPlayer.markBeatAudioComplete(item.beat.beat_id, item.turnId);
+            }
+          }
+        }
         set({
           lastError: msg.message,
           status: msg.recoverable === false ? "error" : get().status,
@@ -284,6 +320,12 @@ export function createServerMessageHandler(
   };
 
   const handleServerMessage = (msg: ServerWsMessage) => {
+    if (typeof msg.turn_seq === "number" && Number.isFinite(msg.turn_seq)) {
+      if (msg.turn_seq < rt.minAcceptedTurnSeq) {
+        return;
+      }
+      rt.lastSeenTurnSeq = Math.max(rt.lastSeenTurnSeq, msg.turn_seq);
+    }
     if (!Object.prototype.hasOwnProperty.call(handlers, msg.type)) {
       return;
     }

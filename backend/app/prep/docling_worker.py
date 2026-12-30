@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import time
 import unicodedata
 
 from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
@@ -12,6 +13,8 @@ from docling.datamodel.pipeline_options import (
     OcrMode,
     PdfPipelineOptions,
     RapidOcrOptions,
+    TableFormerMode,
+    TableStructureOptions,
     TesseractCliOcrOptions,
 )
 from docling.datamodel.settings import settings as docling_settings
@@ -20,6 +23,7 @@ from docling_core.types.doc import ImageRefMode, PictureItem
 from PIL import Image
 import psutil
 
+from app.prep.image_filter import filter_extracted_diagrams
 from app.prep.models import ExtractedDiagram, ExtractionResult, OcrModeChoice
 
 _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
@@ -45,6 +49,13 @@ def build_pdf_pipeline_options(
                 mode=OcrMode.FULL_PAGE,
             )
             engine_name = "rapidocr_ar_fullpage"
+    elif ocr_mode == "force_ocr":
+        ocr_options = RapidOcrOptions(
+            backend="onnxruntime",
+            lang=["iso:en"],
+            mode=OcrMode.FULL_PAGE,
+        )
+        engine_name = "rapidocr_en_fullpage"
     else:
         ocr_options = RapidOcrOptions(
             backend="onnxruntime",
@@ -56,8 +67,9 @@ def build_pdf_pipeline_options(
     opts = PdfPipelineOptions(
         accelerator_options=AcceleratorOptions(device=AcceleratorDevice.CPU, num_threads=4),
         do_table_structure=True,
+        table_structure_options=TableStructureOptions(mode=TableFormerMode.FAST),
         generate_picture_images=True,
-        images_scale=2.0,
+        images_scale=1.0,
         do_ocr=True,
         ocr_options=ocr_options,
     )
@@ -81,10 +93,17 @@ def replace_image_placeholders(
     markdown: str,
     diagram_ids: list[str],
     placeholder: str = "<!-- image -->",
+    *,
+    kept_ids: set[str] | None = None,
 ) -> str:
     out = markdown
     remaining: list[str] = []
     for diagram_id in diagram_ids:
+        is_kept = kept_ids is None or diagram_id in kept_ids
+        if not is_kept:
+            if placeholder in out:
+                out = out.replace(placeholder, "", 1)
+            continue
         marker = f"<!-- DIAGRAM:{diagram_id} -->"
         if placeholder in out:
             out = out.replace(placeholder, marker, 1)
@@ -110,6 +129,7 @@ def run_worker(
     ocr_mode: OcrModeChoice,
     cache_dir: Path,
 ) -> ExtractionResult:
+    t_start = time.perf_counter()
     cache_dir.mkdir(parents=True, exist_ok=True)
     assets_dir.mkdir(parents=True, exist_ok=True)
     output_json.parent.mkdir(parents=True, exist_ok=True)
@@ -129,15 +149,17 @@ def run_worker(
     doc = conv_result.document
 
     diagrams: list[ExtractedDiagram] = []
+    raw_picture_ids: list[str] = []
     idx = 0
     for item, _level in doc.iterate_items():
         if not isinstance(item, PictureItem):
             continue
+        idx += 1
+        diagram_id = f"fig-{idx:03d}"
+        raw_picture_ids.append(diagram_id)
         img = item.get_image(doc)
         if img is None:
             continue
-        idx += 1
-        diagram_id = f"fig-{idx:03d}"
         filename = f"{diagram_id}.png"
         _save_diagram_image(img, assets_dir / filename)
         page_number = item.prov[0].page_no if getattr(item, "prov", None) else None
@@ -152,6 +174,10 @@ def run_worker(
             )
         )
 
+    t_filter = time.perf_counter()
+    diagrams, dropped_count = filter_extracted_diagrams(diagrams, assets_dir)
+    figure_filter_ms = round((time.perf_counter() - t_filter) * 1000.0, 1)
+
     if input_path.suffix.lower() in _IMAGE_EXTENSIONS and not diagrams:
         with Image.open(input_path) as uploaded_img:
             _save_diagram_image(uploaded_img, assets_dir / "fig-001.png")
@@ -163,6 +189,8 @@ def run_worker(
                 caption="",
             )
         )
+        if "fig-001" not in raw_picture_ids:
+            raw_picture_ids.append("fig-001")
 
     raw_md = doc.export_to_markdown(
         image_mode=ImageRefMode.PLACEHOLDER,
@@ -171,11 +199,14 @@ def run_worker(
     )
     norm_md = unicodedata.normalize("NFKC", raw_md)
     paged_md = insert_page_markers(norm_md)
-    final_md = replace_image_placeholders(paged_md, [d.diagram_id for d in diagrams])
+    kept_id_set = {d.diagram_id for d in diagrams}
+    final_md = replace_image_placeholders(paged_md, raw_picture_ids, kept_ids=kept_id_set)
+    final_md = final_md.replace("<!-- image -->", "")
 
     pages = getattr(doc, "pages", None)
     page_count = len(pages) if pages else (1 if final_md.strip() else 0)
     peak_rss_mb = round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
+    extract_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
 
     result = ExtractionResult(
         markdown=final_md,
@@ -184,6 +215,9 @@ def run_worker(
         ocr_engine_used=ocr_engine,
         worker_pid=os.getpid(),
         peak_rss_mb=peak_rss_mb,
+        dropped_diagram_count=dropped_count,
+        extract_ms=extract_ms,
+        figure_filter_ms=figure_filter_ms,
     )
 
     tmp_path = output_json.with_suffix(output_json.suffix + ".tmp")
@@ -199,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-json", required=True, type=Path)
     parser.add_argument(
         "--ocr-mode",
-        choices=["standard", "scanned_arabic"],
+        choices=["standard", "scanned_arabic", "force_ocr"],
         default="standard",
     )
     parser.add_argument("--cache-dir", type=Path, default=Path(r"D:\ai-cache\docling"))

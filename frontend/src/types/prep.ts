@@ -1,6 +1,8 @@
 import type { AlignmentMode } from "./exam";
 
-export type OcrModeChoice = "standard" | "scanned_arabic";
+export type OcrModeChoice = "standard" | "scanned_arabic" | "force_ocr";
+
+export type VisionStatus = "pending" | "running" | "done" | "skipped" | "failed";
 
 export type VisionModeChoice =
   | "auto"
@@ -27,6 +29,8 @@ export interface PrepJobStatus {
   error: string | null;
   ocr_engine_used: string;
   peak_rss_mb: number | null;
+  vision_status?: VisionStatus;
+  stage_timings_ms?: Record<string, number>;
 }
 
 export interface DiagramDescription {
@@ -88,6 +92,7 @@ export interface LectureIndex {
   ocr_mode: string;
   ocr_engine_used: string;
   diagram_count: number;
+  vision_status?: VisionStatus;
   warnings: string[];
   objectives: ObjectiveSummary[];
   exam_slug?: string | null;
@@ -102,6 +107,7 @@ export interface LectureSummary {
   source_filename: string;
   objective_count: number;
   diagram_count: number;
+  vision_status?: VisionStatus;
   updated_at: string;
   warnings: string[];
   exam_slug?: string | null;

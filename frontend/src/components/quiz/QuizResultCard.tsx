@@ -95,6 +95,13 @@ export function QuizResultCard({ result, onRetry, onNext, onExit }: QuizResultCa
         </ul>
       )}
 
+      {result.answering_style_notes && result.answering_style_notes.trim().length > 0 && (
+        <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
+          <strong style={{ color: "var(--text-primary)" }}>Answering Style:</strong>{" "}
+          {result.answering_style_notes}
+        </div>
+      )}
+
       <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "2px" }}>
         {result.can_retry && (
           <button

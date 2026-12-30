@@ -1587,7 +1587,8 @@ describe("sessionStore", () => {
     ws.triggerOpen();
 
     useStore.getState().startQuiz();
-    expect(ws.sent[0]).toEqual({
+    expect(ws.sent[0]).toEqual({ type: "CANCEL_TURN" });
+    expect(ws.sent[1]).toEqual({
       type: "START_QUIZ",
       board_scene: savedScene,
       format_override: null,
@@ -1635,6 +1636,7 @@ describe("sessionStore", () => {
       enqueueChunk: vi.fn(),
       markBeatAudioComplete: vi.fn(),
       playBeatSpeech: vi.fn(async () => ({ aborted: false, usedFallback: false })),
+      playEphemeralAudio: vi.fn(async () => {}),
       replayLastBeat: vi.fn(async () => ({ aborted: false, usedFallback: false })),
       pause: vi.fn(),
       resume: vi.fn(),
@@ -1777,7 +1779,7 @@ describe("sessionStore", () => {
     expect(engine.getSceneGraph().baseSnapshot?.elements).toHaveLength(1);
     expect(boardAdapter.render).toHaveBeenCalled();
 
-    // QUIZ_FEEDBACK_AUDIO plays immediately via dedicated synthetic quiz beatId.
+    // QUIZ_FEEDBACK_AUDIO plays via ephemeral audio without overwriting replay cache.
     ws.receive({
       type: "QUIZ_FEEDBACK_AUDIO",
       item_id: "obj-01-wb-1",
@@ -1785,18 +1787,11 @@ describe("sessionStore", () => {
       voice: "en_US-lessac-medium",
       audio_b64: btoa("fake-wav"),
     });
-    expect(audioPlayer.enqueueChunk).toHaveBeenCalledWith(
-      expect.objectContaining({
-        beatId: "quiz-obj-01-wb-1-1",
-        mediaType: "audio/wav",
-      }),
-    );
-    expect(audioPlayer.markBeatAudioComplete).toHaveBeenCalledWith("quiz-obj-01-wb-1-1");
-    expect(audioPlayer.playBeatSpeech).toHaveBeenCalledWith(
-      "quiz-obj-01-wb-1-1",
-      "Good start, add the offset path.",
-      0,
-    );
+    expect(audioPlayer.playEphemeralAudio).toHaveBeenCalledWith({
+      audioB64: btoa("fake-wav"),
+      mediaType: "audio/wav",
+      fallbackText: "Good start, add the offset path.",
+    });
   });
 
   it("test_voice_finish_with_empty_mcq_or_short_answer_resets_status_to_idle", async () => {

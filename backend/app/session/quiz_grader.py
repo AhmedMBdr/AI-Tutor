@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import json
+import logging
+import math
 import re
 from typing import Any, TypeVar
 
@@ -13,10 +16,12 @@ from app.prep.structured_llm import complete_structured
 from app.prep.text_utils import _extract_json_object, strip_think_blocks
 from app.prompts import render_prompt
 from app.providers.base import ChatMessage, LLMProvider, VisionProvider, VisionRequest
-from app.providers.errors import VisionUnavailableError
+from app.providers.errors import ProviderCancelledError, VisionUnavailableError
 from app.session.quiz_manager import GradedVia, NeedsVerbalFallback, QuizGradeResult
 from app.vault.exam_models import QuizItem
 from app.vault.models import ObjectiveChunk
+
+logger = logging.getLogger(__name__)
 
 _OPTION_LETTER_RE = re.compile(
     r"^\s*(?:option\s+([A-E])(?:\b.*)?|[\(\[]?([A-E])(?:[\)\]\.:\-](?:\s+.*)?|\s*))$", re.IGNORECASE
@@ -62,6 +67,7 @@ class _GradeCtx:
     hints_used: int
     has_next_item: bool
     next_index: int | None
+    cancel_event: asyncio.Event | None = None
 
     def result(
         self, *, passed: bool, feedback: str, graded_via: GradedVia,
@@ -84,7 +90,8 @@ class _GradeCtx:
             self.llm,
             [ChatMessage(role="system", content=system_prompt), ChatMessage(role="user", content=user_content)],
             max_tokens=max_tokens, schema_name=prompt_name, model_cls=model_cls,
-            context_label=self.item.item_id, pass_name=prompt_name, enable_thinking=False, temperature=temperature,
+            context_label=self.item.item_id, pass_name=prompt_name, enable_thinking=False,
+            reasoning_mode="off", temperature=temperature, cancel_event=self.cancel_event,
         )
 
 
@@ -138,11 +145,15 @@ def _summarize_student_elements(student_elements: list[dict[str, Any]] | None) -
         if not isinstance(elem, dict):
             continue
         custom = elem.get("customData") if isinstance(elem.get("customData"), dict) else {}
-        entry = {
+        entry: dict[str, Any] = {
             k: v.strip()[:120]
-            for k in ("type", "text", "label", "semanticId", "semantic_id", "kind")
+            for k in ("id", "type", "text", "label", "semanticId", "semantic_id", "kind")
             if isinstance(v := elem.get(k) or custom.get(k), str) and v.strip()
         }
+        for coord in ("x", "y", "width", "height"):
+            val = elem.get(coord)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+                entry[coord] = round(val, 1)
         if entry:
             compact.append(entry)
     return json.dumps(compact, ensure_ascii=False)
@@ -192,17 +203,21 @@ def _build_board_actions(
     return actions
 
 
-def _parse_vision_grade(raw_text: str) -> tuple[bool, str, list[str], list[dict[str, str]], str]:
+def _parse_vision_grade(
+    raw_text: str, *, language: SessionLanguage = "en"
+) -> tuple[bool, str, list[str], list[dict[str, str]], str]:
     cleaned = strip_think_blocks(raw_text)
+    is_ar = language == "ar-EG"
     try:
         data = _extract_json_object(cleaned)
     except ValueError:
-        return False, (cleaned[:400] or "Please review your drawing against the rubric."), [], [], ""
+        default_fb = "راجع رسمتك مقارنة بمعايير التقييم." if is_ar else "Please review your drawing against the rubric."
+        return False, (cleaned[:400] or default_fb), [], [], ""
     raw_passed = data.get("passed", False)
     passed = raw_passed if isinstance(raw_passed, bool) else str(raw_passed).strip().lower() == "true"
-    feedback = str(data.get("feedback") or "").strip() or (
-        "Good work on your diagram." if passed else "Review the rubric points and refine your drawing."
-    )
+    pass_fb = "ممتاز، رسمتك واضحة وصحيحة." if is_ar else "Good work on your diagram."
+    retry_fb = "راجع نقاط التقييم وعدّل رسمتك." if is_ar else "Review the rubric points and refine your drawing."
+    feedback = str(data.get("feedback") or "").strip() or (pass_fb if passed else retry_fb)
     raw_mistakes = data.get("mistake_notes")
     mistake_list = raw_mistakes if isinstance(raw_mistakes, list) else ([raw_mistakes] if isinstance(raw_mistakes, str) else [])
     mistakes = [str(m).strip() for m in mistake_list if str(m).strip()]
@@ -220,9 +235,11 @@ def _parse_vision_grade(raw_text: str) -> tuple[bool, str, list[str], list[dict[
 async def _grade_text_rubric(ctx: _GradeCtx, answer_text: str) -> QuizGradeResult:
     item, cleaned, ref_answer = ctx.item, answer_text.strip(), ctx.item.correct_answer.strip() or None
     if not cleaned:
+        blank_fb = "من فضلك اكتب إجابتك قبل التسليم." if ctx.language == "ar-EG" else "Please provide an answer before submitting."
+        blank_note = "لم يتم تقديم إجابة." if ctx.language == "ar-EG" else "No answer submitted."
         return ctx.result(
-            passed=False, feedback="Please provide an answer before submitting.", graded_via="text_rubric",
-            correct_answer=ref_answer, mistake_notes=["No answer submitted."], answering_style_notes="Submitted blank answer",
+            passed=False, feedback=blank_fb, graded_via="text_rubric",
+            correct_answer=ref_answer, mistake_notes=[blank_note], answering_style_notes="Submitted blank answer",
         )
     rubric = "\n".join(f"- {r}" for r in item.rubric) or "(Evaluate against objective concepts)"
     parts = [
@@ -250,16 +267,27 @@ async def _grade_mcq(ctx: _GradeCtx, selected_option: str | None, text_answer: s
     sel_desc, cor_desc, hint_text = _describe_option(norm_selected, item), _describe_option(norm_correct, item), item.explanation_hint.strip()
     if bool(norm_selected) and norm_selected == norm_correct:
         hint_suffix, hint_note = (f" {hint_text}" if hint_text else ""), (f" after {ctx.hints_used} hint(s)" if ctx.hints_used else "")
+        pass_fb = (
+            f"إجابة صحيحة! {cor_desc} هي الإجابة الصح.{hint_suffix}"
+            if ctx.language == "ar-EG"
+            else f"Correct! {cor_desc} is right.{hint_suffix}"
+        )
         return ctx.result(
-            passed=True, feedback=f"Correct! {cor_desc} is right.{hint_suffix}", graded_via="answer_key",
+            passed=True, feedback=pass_fb, graded_via="answer_key",
             correct_answer=norm_correct,
             answering_style_notes=f"Accurate MCQ choice ({norm_correct}) on attempt {ctx.attempt_number}{hint_note}",
         )
     fallback_style = f"Selected option {sel_desc} instead of {cor_desc}"
-    feedback = (
-        f"Not quite — the correct answer is {cor_desc}. {hint_text}".strip()
-        if hint_text else f"Not quite — you selected {sel_desc}, while the correct answer is {cor_desc}."
-    )
+    if ctx.language == "ar-EG":
+        feedback = (
+            f"مش بالظبط — الإجابة الصحيحة هي {cor_desc}. {hint_text}".strip()
+            if hint_text else f"مش بالظبط — إنت اخترت {sel_desc}، لكن الإجابة الصحيحة هي {cor_desc}."
+        )
+    else:
+        feedback = (
+            f"Not quite — the correct answer is {cor_desc}. {hint_text}".strip()
+            if hint_text else f"Not quite — you selected {sel_desc}, while the correct answer is {cor_desc}."
+        )
     style_notes = fallback_style
     try:
         user_msg = "\n".join([
@@ -270,8 +298,10 @@ async def _grade_mcq(ctx: _GradeCtx, selected_option: str | None, text_answer: s
         explained = await ctx.ask("quiz_explain_mistake", user_msg, model_cls=_McqMistakeResponse, max_tokens=300, temperature=0.2)
         feedback = explained.explanation.strip() or feedback
         style_notes = explained.answering_style_notes.strip() or style_notes
-    except Exception:
-        pass  # Deterministic fallback keeps MCQ grading resilient when LLM fails.
+    except (asyncio.CancelledError, ProviderCancelledError):
+        raise
+    except Exception as exc:
+        logger.warning("MCQ mistake explanation failed for %s: %s", item.item_id, exc)
     return ctx.result(
         passed=False, feedback=feedback, graded_via="answer_key", correct_answer=norm_correct,
         mistake_notes=[fallback_style], answering_style_notes=style_notes,
@@ -313,13 +343,29 @@ async def _grade_whiteboard(
         _objective_context(ctx.objective), f"Quiz Prompt: {item.prompt}",
         f"Rubric:\n{rubric}", f"Extracted student_elements: {elements_json}",
     ])
+    if ctx.cancel_event is not None and ctx.cancel_event.is_set():
+        raise ProviderCancelledError("Quiz grading cancelled.")
     try:
         vision_resp = await ctx.vision.describe_image(
-            VisionRequest(image_png=canvas_png_bytes, prompt=vision_prompt, max_tokens=600, temperature=0.1)
+            VisionRequest(
+                image_png=canvas_png_bytes,
+                prompt=vision_prompt,
+                max_tokens=600,
+                temperature=0.1,
+                reasoning_mode="off",
+            )
         )
     except VisionUnavailableError as exc:
         return NeedsVerbalFallback(item_id=item.item_id, reason=str(exc) or "Vision provider is unavailable.", prompt=_verbal_fallback_prompt(item, ctx.language))
-    passed, feedback, mistakes, annotations, style_notes = _parse_vision_grade(vision_resp.text)
+    if ctx.cancel_event is not None and ctx.cancel_event.is_set():
+        raise ProviderCancelledError("Quiz grading cancelled.")
+    if not strip_think_blocks(vision_resp.text).strip():
+        return NeedsVerbalFallback(
+            item_id=item.item_id,
+            reason="Vision model returned an empty response.",
+            prompt=_verbal_fallback_prompt(item, ctx.language),
+        )
+    passed, feedback, mistakes, annotations, style_notes = _parse_vision_grade(vision_resp.text, language=ctx.language)
     if not annotations and not passed and mistakes:
         annotations = [{"target_label": "", "note": m} for m in mistakes[:2]]
     actions = _build_board_actions(annotations, item=item, student_elements=student_elements, attempt_number=ctx.attempt_number)
@@ -336,10 +382,12 @@ async def grade_quiz_submission(
     canvas_png_bytes: bytes | None = None, student_elements: list[dict[str, Any]] | None = None,
     verbal_walkthrough: str | None = None, attempt_number: int = 1,
     hints_used: int = 0, has_next_item: bool = False, next_index: int | None = None,
+    cancel_event: asyncio.Event | None = None,
 ) -> QuizGradeResult | NeedsVerbalFallback:
     ctx = _GradeCtx(
         item=item, objective=objective, language=language, llm=llm_provider, vision=vision_provider,
-        attempt_number=attempt_number, hints_used=hints_used, has_next_item=has_next_item, next_index=next_index,
+        attempt_number=attempt_number, hints_used=hints_used, has_next_item=has_next_item,
+        next_index=next_index, cancel_event=cancel_event,
     )
     if item.format == "mcq":
         return await _grade_mcq(ctx, selected_option, text_answer)

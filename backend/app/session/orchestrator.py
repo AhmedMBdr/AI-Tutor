@@ -2,22 +2,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
 import time
 from typing import Any, Literal
+from urllib.parse import quote
 import uuid
 
 from app.config import SettingsStore
-from app.models.dsl import (
-    AddNodeAction,
-    AddTableAction,
-    Beat,
-    CloseBranchAction,
-    OpenBranchAction,
-    ReplaceSimplifiedAction,
-)
+from app.models.dsl import Beat
 from app.models.session import (
     BranchRecord,
     DialogueTurn,
+    FigureRef,
     HandoffReason,
     InterruptionTrigger,
     PointedContext,
@@ -26,6 +22,7 @@ from app.models.session import (
     SessionMode,
     SessionStateSnapshot,
 )
+from app.session.canvas_tracker import pop_branch_state, record_beat_canvas_state
 from app.session.context_budget import (
     HANDOFF_THRESHOLD_RATIO,
     MAX_ACTIVE_PROMPT_TOKENS,
@@ -40,13 +37,16 @@ from app.session.prompts import (
 )
 from app.session.quiz_manager import QuizManager
 from app.vault.manager import (
+    VaultError,
     VaultManager,
     VaultNotFoundError,
     dump_frontmatter,
     parse_frontmatter,
     slugify,
 )
-from app.vault.models import LectureDetail, ObjectiveChunk
+from app.vault.models import DiagramDescription, LectureDetail, ObjectiveChunk
+
+logger = logging.getLogger(__name__)
 
 
 def _utc_now_iso() -> str:
@@ -122,6 +122,7 @@ class SessionOrchestrator:
         self.quiz_manager = QuizManager(vault, lecture.index.slug)
         self._handoff_seq: int = 0
         self._board_seq: int = 0
+        self._turn_seq: int = 0
 
         if log_start_event:
             self._log_event(
@@ -139,6 +140,17 @@ class SessionOrchestrator:
     def active_branch(self) -> BranchRecord | None:
         return self.branch_stack[-1] if self.branch_stack else None
 
+    @property
+    def current_turn_seq(self) -> int:
+        return self._turn_seq
+
+    def next_turn_seq(self) -> int:
+        self._turn_seq += 1
+        return self._turn_seq
+
+    def reload_diagrams(self, diagrams: list[DiagramDescription]) -> None:
+        self.lecture = self.lecture.model_copy(update={"diagrams": list(diagrams)})
+
     def _log_event(self, event_name: str, **fields: Any) -> None:
         payload = {
             "event": event_name,
@@ -150,6 +162,17 @@ class SessionOrchestrator:
 
     def snapshot(self) -> SessionStateSnapshot:
         obj = self.current_objective
+        slug_q = quote(self.lecture.index.slug, safe="")
+        lecture_figures = [
+            FigureRef(
+                diagram_id=d.diagram_id,
+                filename=d.filename,
+                asset_url=f"/api/lectures/{slug_q}/assets/{quote(d.filename, safe='')}",
+                caption=d.caption,
+                page_number=d.page_number,
+            )
+            for d in self.lecture.diagrams
+        ]
         return SessionStateSnapshot(
             session_id=self.session_id,
             lecture_slug=self.lecture.index.slug,
@@ -175,6 +198,7 @@ class SessionOrchestrator:
             active_quiz_item_id=(q.item_id if self.mode == "quiz" and (q := self.quiz_manager.current_item()) else None),
             restored_board_scene=self.restored_board_scene,
             objectives=list(self.lecture.index.objectives),
+            lecture_figures=lecture_figures,
         )
 
     def sync_board_summary(self, board_summary: str) -> None:
@@ -277,27 +301,9 @@ class SessionOrchestrator:
     ) -> tuple[PromptBudgetReport, SessionHandoffMeta | None]:
         profile_md = self.vault.read_learning_profile()
         system_prompt = build_live_system_prompt(self.language)
-        report = assemble_live_prompt(
-            system_prompt=system_prompt,
-            learning_profile_md=profile_md,
-            objective=self.current_objective,
-            diagrams=self.lecture.diagrams,
-            board_summary=self.board_summary,
-            pointed_element=pointed_element,
-            compressed_summary=self.compressed_summary,
-            rolling_turns=self.rolling_turns,
-            turn_instruction=turn_instruction,
-            budget_max=MAX_ACTIVE_PROMPT_TOKENS,
-            handoff_ratio=HANDOFF_THRESHOLD_RATIO,
-        )
-        handoff_meta: SessionHandoffMeta | None = None
-        if report.should_handoff:
-            self._compact_for_handoff(keep_recent=2)
-            handoff_meta = self._write_handoff(
-                "context_budget_75pct",
-                token_count=report.pre_trim_total_tokens,
-            )
-            report = assemble_live_prompt(
+
+        def _build_report() -> PromptBudgetReport:
+            return assemble_live_prompt(
                 system_prompt=system_prompt,
                 learning_profile_md=profile_md,
                 objective=self.current_objective,
@@ -310,12 +316,63 @@ class SessionOrchestrator:
                 budget_max=MAX_ACTIVE_PROMPT_TOKENS,
                 handoff_ratio=HANDOFF_THRESHOLD_RATIO,
             )
+
+        report = _build_report()
+        handoff_meta: SessionHandoffMeta | None = None
+        if report.should_handoff:
+            self._compact_for_handoff(keep_recent=2)
+            handoff_meta = self._write_handoff(
+                "context_budget_75pct",
+                token_count=report.pre_trim_total_tokens,
+            )
+            report = _build_report()
         self.last_prompt_tokens = report.total_tokens
         return report, handoff_meta
 
     def set_language(self, language: SessionLanguage) -> SessionHandoffMeta:
         self.language = language
         return self._write_handoff("language_switch", token_count=self.last_prompt_tokens)
+
+    def _prepare_turn(
+        self,
+        *,
+        turn_kind: Literal["start_objective", "next_beat", "user_turn"],
+        trigger: InterruptionTrigger | None = None,
+        user_text: str | None = None,
+        pointed_element: PointedContext | None = None,
+        quiz_prompt: str | None = None,
+        fallback_handoff: SessionHandoffMeta | None = None,
+        immediate_branch_closed: BranchRecord | None = None,
+        advances_visual_step: bool = True,
+    ) -> PreparedTurnContext:
+        instruction = build_turn_instruction(
+            mode=self.mode,
+            trigger=trigger,
+            user_text=user_text,
+            objective=self.current_objective,
+            visual_step_index=self.visual_step_index,
+            active_canvas_ids=sorted(self.active_canvas_ids),
+            active_branch=self.active_branch,
+            pointed_element=pointed_element,
+            language=self.language,
+            quiz_prompt=quiz_prompt,
+        )
+        report, budget_handoff = self._assemble_with_auto_handoff(
+            turn_instruction=instruction,
+            pointed_element=pointed_element,
+        )
+        return PreparedTurnContext(
+            turn_kind=turn_kind,
+            trigger=trigger,
+            user_text=user_text,
+            pointed_element=pointed_element,
+            budget_report=report,
+            handoff_written=budget_handoff or fallback_handoff,
+            immediate_branch_closed=immediate_branch_closed,
+            advances_visual_step=advances_visual_step,
+            existing_canvas_ids=sorted(self.active_canvas_ids),
+            branch_depth=len(self.branch_stack),
+        )
 
     def prepare_start_objective(
         self,
@@ -350,76 +407,21 @@ class SessionOrchestrator:
                 "objective_transition",
                 token_count=self.last_prompt_tokens,
             )
-
-        instruction = build_turn_instruction(
-            mode=self.mode,
-            trigger=None,
-            user_text=None,
-            objective=self.current_objective,
-            visual_step_index=self.visual_step_index,
-            active_canvas_ids=sorted(self.active_canvas_ids),
-            active_branch=self.active_branch,
-            pointed_element=None,
-            language=self.language,
-        )
-        report, budget_handoff = self._assemble_with_auto_handoff(
-            turn_instruction=instruction,
-            pointed_element=None,
-        )
-        return PreparedTurnContext(
+        return self._prepare_turn(
             turn_kind="start_objective",
-            trigger=None,
-            user_text=None,
-            pointed_element=None,
-            budget_report=report,
-            handoff_written=budget_handoff or transition_handoff,
-            immediate_branch_closed=None,
+            fallback_handoff=transition_handoff,
             advances_visual_step=True,
-            existing_canvas_ids=sorted(self.active_canvas_ids),
-            branch_depth=len(self.branch_stack),
         )
 
     def prepare_next_beat(self) -> PreparedTurnContext:
-        instruction = build_turn_instruction(
-            mode=self.mode,
-            trigger=None,
-            user_text=None,
-            objective=self.current_objective,
-            visual_step_index=self.visual_step_index,
-            active_canvas_ids=sorted(self.active_canvas_ids),
-            active_branch=self.active_branch,
-            pointed_element=None,
-            language=self.language,
-        )
-        report, handoff_meta = self._assemble_with_auto_handoff(
-            turn_instruction=instruction,
-            pointed_element=None,
-        )
-        return PreparedTurnContext(
-            turn_kind="next_beat",
-            trigger=None,
-            user_text=None,
-            pointed_element=None,
-            budget_report=report,
-            handoff_written=handoff_meta,
-            immediate_branch_closed=None,
-            advances_visual_step=True,
-            existing_canvas_ids=sorted(self.active_canvas_ids),
-            branch_depth=len(self.branch_stack),
-        )
+        return self._prepare_turn(turn_kind="next_beat", advances_visual_step=True)
 
     def _pop_branch(self) -> tuple[BranchRecord, float]:
-        closed = self.branch_stack.pop()
-        self.active_canvas_ids = set(closed.saved_canvas_ids)
-        self.board_summary = closed.saved_board_summary
-        self.mode = "branch" if self.branch_stack else "main"
-        duration_s = max(0.0, time.monotonic() - closed.opened_monotonic)
-        self.closed_branch_notes.append(closed.title)
-        self._log_event(
-            "branch_closed",
-            branch_id=closed.branch_id,
-            title=closed.title,
-            duration_s=round(duration_s, 3),
+        closed, duration_s, self.board_summary, self.mode = pop_branch_state(
+            branch_stack=self.branch_stack,
+            active_canvas_ids=self.active_canvas_ids,
+            closed_branch_notes=self.closed_branch_notes,
+            log_event=self._log_event,
         )
         return closed, duration_s
 
@@ -430,11 +432,10 @@ class SessionOrchestrator:
         *,
         source: Literal["text", "voice"] = "text",
     ) -> PreparedTurnContext:
-        in_quiz = self.mode == "quiz"
         trigger = classify_user_utterance(
             user_text,
             in_branch=bool(self.branch_stack),
-            in_quiz=in_quiz,
+            in_quiz=self.mode == "quiz",
             pointed_element=pointed_element,
         )
         self._log_event(
@@ -444,78 +445,29 @@ class SessionOrchestrator:
             in_branch=bool(self.branch_stack),
             pointed_id=pointed_element.semantic_id if pointed_element else None,
         )
-
         immediate_closed: BranchRecord | None = None
         if trigger == "return_from_branch" and self.branch_stack:
             immediate_closed, _ = self._pop_branch()
-
-        instruction = build_turn_instruction(
-            mode=self.mode,
-            trigger=trigger,
-            user_text=user_text,
-            objective=self.current_objective,
-            visual_step_index=self.visual_step_index,
-            active_canvas_ids=sorted(self.active_canvas_ids),
-            active_branch=self.active_branch,
-            pointed_element=pointed_element,
-            language=self.language,
-            quiz_prompt=(q.prompt if (q := self.quiz_manager.current_item()) else None),
-        )
-        report, handoff_meta = self._assemble_with_auto_handoff(
-            turn_instruction=instruction,
-            pointed_element=pointed_element,
-        )
-        return PreparedTurnContext(
+        return self._prepare_turn(
             turn_kind="user_turn",
             trigger=trigger,
             user_text=user_text,
             pointed_element=pointed_element,
-            budget_report=report,
-            handoff_written=handoff_meta,
+            quiz_prompt=(q.prompt if (q := self.quiz_manager.current_item()) else None),
             immediate_branch_closed=immediate_closed,
             advances_visual_step=False,
-            existing_canvas_ids=sorted(self.active_canvas_ids),
-            branch_depth=len(self.branch_stack),
         )
 
     def record_committed_beat(self, beat: Beat) -> dict[str, Any] | None:
-        branch_event: dict[str, Any] | None = None
-        for action in beat.actions:
-            if isinstance(action, (AddNodeAction, AddTableAction)):
-                self.active_canvas_ids.add(action.id)
-            elif isinstance(action, ReplaceSimplifiedAction):
-                self.active_canvas_ids = {
-                    leaf.id
-                    for leaf in action.actions
-                    if isinstance(leaf, (AddNodeAction, AddTableAction))
-                }
-            elif isinstance(action, OpenBranchAction):
-                record = BranchRecord(
-                    branch_id=f"br-{uuid.uuid4().hex[:6]}",
-                    title=action.title,
-                    opened_monotonic=time.monotonic(),
-                    saved_canvas_ids=sorted(self.active_canvas_ids),
-                    saved_board_summary=self.board_summary,
-                )
-                self.branch_stack.append(record)
-                self.active_canvas_ids.clear()
-                self.board_summary = ""
-                self.mode = "branch"
-                self._log_event(
-                    "branch_opened",
-                    branch_id=record.branch_id,
-                    title=record.title,
-                    depth=len(self.branch_stack),
-                )
-                branch_event = {"event": "branch_opened", "branch": record}
-            elif isinstance(action, CloseBranchAction):
-                if self.branch_stack:
-                    closed, duration_s = self._pop_branch()
-                    branch_event = {
-                        "event": "branch_closed",
-                        "branch": closed,
-                        "duration_s": round(duration_s, 3),
-                    }
+        branch_event, self.board_summary, self.mode = record_beat_canvas_state(
+            beat=beat,
+            active_canvas_ids=self.active_canvas_ids,
+            branch_stack=self.branch_stack,
+            closed_branch_notes=self.closed_branch_notes,
+            board_summary=self.board_summary,
+            mode=self.mode,
+            log_event=self._log_event,
+        )
         return branch_event
 
     def finalize_committed_turn(
@@ -653,6 +605,9 @@ class SessionRegistry:
             try:
                 restored_scene = vault.read_board(meta.board_filename)
             except VaultNotFoundError:
+                restored_scene = None
+            except (VaultError, ValueError, OSError) as exc:
+                logger.warning("Could not restore board %s: %s", meta.board_filename, exc)
                 restored_scene = None
 
         orchestrator = SessionOrchestrator(

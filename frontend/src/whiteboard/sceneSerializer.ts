@@ -1,6 +1,6 @@
 import * as ExcalidrawLib from "@excalidraw/excalidraw";
-import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import type { AppState, BinaryFiles } from "@excalidraw/excalidraw/types";
+import type { ExcalidrawElement, FileId } from "@excalidraw/excalidraw/element/types";
+import type { AppState, BinaryFileData, BinaryFiles, DataURL } from "@excalidraw/excalidraw/types";
 
 export const BOARD_SOURCE = "local-ai-tutor";
 
@@ -37,6 +37,35 @@ function getOptionalExport<K extends keyof typeof ExcalidrawLib>(
   }
 }
 
+function collectFigureAssetFileIds(
+  elements: readonly ExcalidrawElement[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const el of elements) {
+    if (el.type !== "image" || !("fileId" in el) || typeof el.fileId !== "string") {
+      continue;
+    }
+    const cd = el.customData as Record<string, unknown> | undefined;
+    if (typeof cd?.figureAssetUrl === "string" && cd.figureAssetUrl.length > 0) {
+      ids.add(el.fileId);
+    }
+  }
+  return ids;
+}
+
+function stripFilesById(files: BinaryFiles, dropIds: ReadonlySet<string>): BinaryFiles {
+  if (dropIds.size === 0) {
+    return files;
+  }
+  const kept: BinaryFiles = {};
+  for (const [id, data] of Object.entries(files)) {
+    if (!dropIds.has(id)) {
+      kept[id] = data;
+    }
+  }
+  return kept;
+}
+
 export function serializeBoardToExcalidraw(
   elements: readonly ExcalidrawElement[],
   appState: Partial<AppState> | Record<string, unknown> = {},
@@ -46,16 +75,22 @@ export function serializeBoardToExcalidraw(
   const targetElements = opts.excludeDeleted
     ? elements.filter((el) => !el.isDeleted)
     : Array.from(elements);
+  const droppedFigureFileIds = collectFigureAssetFileIds(targetElements);
+  const filteredFiles = stripFilesById(files, droppedFigureFileIds);
 
   const serializeFn = getOptionalExport("serializeAsJSON");
   if (typeof serializeFn === "function") {
     const rawJson = serializeFn(
       targetElements,
       appState as Partial<AppState>,
-      files,
+      filteredFiles,
       "local",
     );
     const parsed = JSON.parse(rawJson) as Partial<ExcalidrawScenePayload>;
+    const rawParsedFiles =
+      parsed.files && typeof parsed.files === "object"
+        ? (parsed.files as BinaryFiles)
+        : cloneData(filteredFiles);
     return {
       type: "excalidraw",
       version: typeof parsed.version === "number" ? parsed.version : 2,
@@ -65,10 +100,7 @@ export function serializeBoardToExcalidraw(
         parsed.appState && typeof parsed.appState === "object"
           ? parsed.appState
           : cloneData(appState as Record<string, unknown>),
-      files:
-        parsed.files && typeof parsed.files === "object"
-          ? (parsed.files as BinaryFiles)
-          : cloneData(files),
+      files: stripFilesById(rawParsedFiles, droppedFigureFileIds),
     };
   }
 
@@ -78,7 +110,7 @@ export function serializeBoardToExcalidraw(
     source: BOARD_SOURCE,
     elements: cloneData(targetElements),
     appState: cloneData(appState as Record<string, unknown>),
-    files: cloneData(files),
+    files: cloneData(filteredFiles),
   };
 }
 
@@ -161,4 +193,64 @@ export function restoreBoardFromExcalidraw(raw: string | unknown): RestoredBoard
     appState: cloneData(rawAppState),
     files: cloneData(rawFiles),
   };
+}
+
+export type FetchFigureAssetFn = (
+  assetUrl: string,
+) => Promise<{ mimeType: string; dataURL: string } | null>;
+
+async function defaultFetchFigureAsset(
+  assetUrl: string,
+): Promise<{ mimeType: string; dataURL: string } | null> {
+  const resp = await fetch(assetUrl);
+  if (!resp.ok) {
+    return null;
+  }
+  const blob = await resp.blob();
+  const mimeType = blob.type || "image/png";
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return {
+    mimeType,
+    dataURL: `data:${mimeType};base64,${btoa(binary)}`,
+  };
+}
+
+export async function rehydrateFigureFiles(
+  elements: readonly ExcalidrawElement[],
+  existingFiles: BinaryFiles = {},
+  fetchAsset: FetchFigureAssetFn = defaultFetchFigureAsset,
+): Promise<BinaryFiles> {
+  const hydrated: BinaryFiles = cloneData(existingFiles);
+  for (const el of elements) {
+    if (
+      el.isDeleted ||
+      el.type !== "image" ||
+      !("fileId" in el) ||
+      typeof el.fileId !== "string" ||
+      hydrated[el.fileId]
+    ) {
+      continue;
+    }
+    const cd = el.customData as Record<string, unknown> | undefined;
+    if (typeof cd?.figureAssetUrl !== "string" || !cd.figureAssetUrl) {
+      continue;
+    }
+    try {
+      const fetched = await fetchAsset(cd.figureAssetUrl);
+      if (!fetched) continue;
+      hydrated[el.fileId] = {
+        id: el.fileId as FileId,
+        mimeType: fetched.mimeType as BinaryFileData["mimeType"],
+        dataURL: fetched.dataURL as DataURL,
+        created: Date.now(),
+      };
+    } catch {
+      // Keep restore resilient if an asset URL is temporarily unreachable.
+    }
+  }
+  return hydrated;
 }

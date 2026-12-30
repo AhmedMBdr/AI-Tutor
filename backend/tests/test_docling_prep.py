@@ -6,7 +6,7 @@ import psutil
 import pytest
 
 from docling.datamodel.accelerator_options import AcceleratorDevice
-from docling.datamodel.pipeline_options import OcrMode, RapidOcrOptions, TesseractCliOcrOptions
+from docling.datamodel.pipeline_options import OcrMode, RapidOcrOptions, TableFormerMode, TesseractCliOcrOptions
 
 from app.prep.docling_worker import (
     build_pdf_pipeline_options,
@@ -23,10 +23,19 @@ def test_docling_worker_options_and_subprocess_env_isolation(tmp_path: Path):
     assert opts_std.accelerator_options.num_threads == 4
     assert opts_std.do_table_structure is True
     assert opts_std.generate_picture_images is True
-    assert opts_std.images_scale == 2.0
+    assert opts_std.images_scale == 1.0
+    assert opts_std.table_structure_options.mode == TableFormerMode.FAST
     assert isinstance(opts_std.ocr_options, RapidOcrOptions)
     assert opts_std.ocr_options.backend == "onnxruntime"
     assert eng_std == "rapidocr_en"
+
+    # Force OCR uses CPU RapidOCR FULL_PAGE with fast table defaults
+    opts_force, eng_force = build_pdf_pipeline_options("force_ocr", has_tesseract=False)
+    assert opts_force.images_scale == 1.0
+    assert opts_force.table_structure_options.mode == TableFormerMode.FAST
+    assert isinstance(opts_force.ocr_options, RapidOcrOptions)
+    assert opts_force.ocr_options.mode == OcrMode.FULL_PAGE
+    assert eng_force == "rapidocr_en_fullpage"
 
     # Scanned/Arabic without Tesseract falls back to CPU RapidOCR Arabic FULL_PAGE
     opts_ar, eng_ar = build_pdf_pipeline_options("scanned_arabic", has_tesseract=False)
@@ -55,6 +64,23 @@ def test_docling_worker_options_and_subprocess_env_isolation(tmp_path: Path):
     assert "<!-- DIAGRAM:fig-001 -->" in md_extra
     assert "## Extracted Figures" in md_extra
     assert "<!-- DIAGRAM:fig-002 -->" in md_extra
+
+
+def test_replace_image_placeholders_keeps_filtered_diagrams_on_original_page():
+    paged_md = "[page 1]\nLogo:\n<!-- image -->\n[page 2]\nArchitecture:\n<!-- image -->\n[page 3]\nFooter:\n<!-- image -->"
+    # fig-001 (page 1 logo) and fig-003 (page 3 footer) were dropped; only fig-002 (page 2) survived.
+    out = replace_image_placeholders(
+        paged_md,
+        ["fig-001", "fig-002", "fig-003"],
+        kept_ids={"fig-002"},
+    )
+    p1, rest = out.split("[page 2]")
+    p2, p3 = rest.split("[page 3]")
+    assert "<!-- DIAGRAM:" not in p1
+    assert "<!-- image -->" not in p1
+    assert "<!-- DIAGRAM:fig-002 -->" in p2
+    assert "<!-- DIAGRAM:" not in p3
+    assert "<!-- image -->" not in p3
 
 
 def test_insert_page_markers():
@@ -277,7 +303,7 @@ async def test_live_docling_extracts_real_lecture_pdf_and_releases_worker(tmp_pa
 
     cache_dir = Path(r"D:\ai-cache\docling")
     assets = tmp_path / "assets"
-    res = await extract_document(sample_pdf, assets, ocr_mode="standard", cache_dir=cache_dir)
+    res = await extract_document(sample_pdf, assets, ocr_mode="force_ocr", cache_dir=cache_dir)
 
     assert len(res.markdown.strip()) > 200
     assert res.worker_pid is not None and res.worker_pid != os.getpid()

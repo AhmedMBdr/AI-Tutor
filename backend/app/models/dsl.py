@@ -74,8 +74,32 @@ class AnnotateAction(_StrictModel):
     text: str = Field(min_length=1)
 
 
+class RenderMermaidAction(_StrictModel):
+    type: Literal["render_mermaid"]
+    id: str = Field(min_length=1)
+    code: str = Field(min_length=1)
+    label: str | None = None
+    zone: ZoneName | None = None
+
+
+class ShowFigureAction(_StrictModel):
+    type: Literal["show_figure"]
+    id: str = Field(min_length=1)
+    figure_id: str = Field(min_length=1)
+    label: str | None = None
+    zone: ZoneName | None = None
+
+
 LeafAction = Annotated[
-    Union[AddNodeAction, ConnectAction, AddTableAction, HighlightAction, AnnotateAction],
+    Union[
+        AddNodeAction,
+        ConnectAction,
+        AddTableAction,
+        HighlightAction,
+        AnnotateAction,
+        RenderMermaidAction,
+        ShowFigureAction,
+    ],
     Field(discriminator="type"),
 ]
 
@@ -101,6 +125,8 @@ WhiteboardAction = Annotated[
         AddTableAction,
         HighlightAction,
         AnnotateAction,
+        RenderMermaidAction,
+        ShowFigureAction,
         ReplaceSimplifiedAction,
         OpenBranchAction,
         CloseBranchAction,
@@ -167,8 +193,10 @@ __all__ = [
     "LeafAction",
     "NodeKind",
     "OpenBranchAction",
+    "RenderMermaidAction",
     "ReplaceSimplifiedAction",
     "SanitizedTurnResult",
+    "ShowFigureAction",
     "StrictValidationResult",
     "TutorTurn",
     "WhiteboardAction",

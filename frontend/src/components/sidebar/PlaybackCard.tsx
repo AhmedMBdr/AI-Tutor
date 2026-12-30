@@ -41,6 +41,7 @@ export function PlaybackCard({
   const pointerHoldingPttRef = useRef(false);
 
   const wsConnected = useSessionStore((s) => s.wsConnected);
+  const quizSubmitting = useSessionStore((s) => Boolean(s.quiz?.submitting));
   const status = useSessionStore((s) => s.status);
   const isPaused = useSessionStore((s) => s.isPaused);
   const playbackSpeed = useSessionStore((s) => s.playbackSpeed);
@@ -57,11 +58,12 @@ export function PlaybackCard({
 
   const activeVoiceCapture = voice?.activeVoiceCapture ?? storeActiveVoiceCapture;
   const isPttActive = activeVoiceCapture === "ptt";
+  const interactionDisabled = !wsConnected || quizSubmitting;
   const replayDisabled = !hasReplayableBeat || activeTurnId !== null;
   const meta = statusMeta(status);
 
   const handlePttPointerDown = (e: PointerEvent<HTMLButtonElement>) => {
-    if (!wsConnected) return;
+    if (interactionDisabled) return;
     e.preventDefault();
     pointerHoldingPttRef.current = true;
     voice?.startPttPress();
@@ -156,7 +158,7 @@ export function PlaybackCard({
         <button
           type="button"
           data-testid="ptt-space-button"
-          disabled={!wsConnected}
+          disabled={interactionDisabled}
           aria-pressed={isPttActive}
           onPointerDown={handlePttPointerDown}
           onPointerUp={handlePttPointerEnd}
@@ -169,13 +171,13 @@ export function PlaybackCard({
             backgroundColor: isPttActive ? "rgba(34, 197, 94, 0.18)" : "var(--bg-elevated)",
             color: isPttActive
               ? "var(--state-listening)"
-              : wsConnected
+              : !interactionDisabled
                 ? "var(--text-primary)"
                 : "var(--text-secondary)",
             fontFamily: "var(--font-sans)",
             fontSize: "11.5px",
             fontWeight: 600,
-            cursor: wsConnected ? "pointer" : "not-allowed",
+            cursor: !interactionDisabled ? "pointer" : "not-allowed",
             userSelect: "none",
           }}
         >
@@ -222,11 +224,11 @@ export function PlaybackCard({
         <button
           type="button"
           onClick={requestRedrawSimpler}
-          disabled={!wsConnected}
+          disabled={interactionDisabled}
           style={{
             ...BASE_CTRL_STYLE,
-            color: wsConnected ? "var(--text-primary)" : "var(--text-secondary)",
-            cursor: wsConnected ? "pointer" : "not-allowed",
+            color: !interactionDisabled ? "var(--text-primary)" : "var(--text-secondary)",
+            cursor: !interactionDisabled ? "pointer" : "not-allowed",
           }}
         >
           Redraw Simpler

@@ -172,31 +172,24 @@ describe("ExcalidrawBoard and App health shell", () => {
     expect(offlinePill).toHaveTextContent("Backend Offline");
   });
 
-  it("ExcalidrawBoard drawingMode prop switches freedraw/selection tool and clears viewModeEnabled", async () => {
+  it("ExcalidrawBoard drawingMode prop clears viewModeEnabled without calling setActiveTool directly", async () => {
     const { rerender } = render(<ExcalidrawBoard drawingMode={true} />);
 
     await waitFor(() => {
-      expect(mockSetActiveTool).toHaveBeenCalledWith({ type: "freedraw" });
+      expect(screen.getByTestId("excalidraw-mock")).toHaveAttribute(
+        "data-view-mode",
+        "false",
+      );
     });
-    expect(mockUpdateScene).toHaveBeenCalledWith({
-      appState: { viewModeEnabled: false },
-    });
-    expect(screen.getByTestId("excalidraw-mock")).toHaveAttribute(
-      "data-view-mode",
-      "false",
-    );
-
-    mockSetActiveTool.mockClear();
-    mockUpdateScene.mockClear();
+    expect(mockSetActiveTool).not.toHaveBeenCalled();
 
     rerender(<ExcalidrawBoard drawingMode={false} />);
     await waitFor(() => {
-      expect(mockSetActiveTool).toHaveBeenCalledWith({ type: "selection" });
+      expect(screen.getByTestId("excalidraw-mock")).toHaveAttribute(
+        "data-view-mode",
+        "unset",
+      );
     });
-    expect(mockUpdateScene).not.toHaveBeenCalled();
-    expect(screen.getByTestId("excalidraw-mock")).toHaveAttribute(
-      "data-view-mode",
-      "unset",
-    );
+    expect(mockSetActiveTool).not.toHaveBeenCalled();
   });
 });

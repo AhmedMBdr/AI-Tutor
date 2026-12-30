@@ -720,3 +720,41 @@ def test_ws_unexpected_llm_exception_emits_error_and_turn_cancelled(tmp_path: Pa
                 assert cancelled_msgs[0]["turn_id"] == turn_started["turn_id"]
     finally:
         app.dependency_overrides.clear()
+
+
+def test_incremental_beat_extractor_enforces_max_beats_per_turn() -> None:
+    import json
+
+    def _build_stream(count: int) -> str:
+        beats = [
+            {
+                "beat_id": f"b{i}",
+                "speech_text": f"Beat {i} explanation.",
+                "actions": [
+                    {"type": "add_node", "id": f"n{i}", "kind": "box", "label": f"Node {i}"}
+                ],
+            }
+            for i in range(1, count + 1)
+        ]
+        return json.dumps({"topic": "Paging", "beats": beats})
+
+    raw_eight = _build_stream(8)
+    extractor = IncrementalBeatExtractor(existing_ids=[], branch_depth=0)
+    emitted = []
+    for pos in range(0, len(raw_eight), 37):
+        emitted.extend(extractor.feed(raw_eight[pos : pos + 37]))
+    emitted.extend(extractor.finalize())
+
+    assert [b.beat_id for b in emitted] == ["b1", "b2", "b3", "b4", "b5", "b6"]
+    cap_warnings = [w for w in extractor.warnings if "beat cap" in w.lower()]
+    assert len(cap_warnings) == 1
+
+    # Exactly 6 beats should emit cleanly without a beat-cap warning.
+    raw_six = _build_stream(6)
+    extractor_six = IncrementalBeatExtractor(existing_ids=[], branch_depth=0)
+    emitted_six = []
+    for pos in range(0, len(raw_six), 37):
+        emitted_six.extend(extractor_six.feed(raw_six[pos : pos + 37]))
+    emitted_six.extend(extractor_six.finalize())
+    assert [b.beat_id for b in emitted_six] == ["b1", "b2", "b3", "b4", "b5", "b6"]
+    assert not [w for w in extractor_six.warnings if "beat cap" in w.lower()]

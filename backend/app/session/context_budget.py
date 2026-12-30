@@ -107,14 +107,24 @@ def _format_objective_with_diagrams(
             parts.append(f"### Code & Equations\n{code_block}")
 
     ref_set = {ref.strip() for ref in objective.diagram_refs if ref.strip()}
-    if ref_set:
+    page_set = set(objective.source_pages)
+    if ref_set or page_set:
         matched = [
-            d for d in diagrams if d.diagram_id in ref_set or d.filename in ref_set
+            d
+            for d in diagrams
+            if (d.diagram_id in ref_set or d.filename in ref_set)
+            or (d.page_number is not None and d.page_number in page_set)
         ]
         if matched:
             diag_lines: list[str] = ["### Referenced Diagrams"]
             for diag in matched:
-                line = f"- {diag.diagram_id} ({diag.caption or diag.filename}): {diag.summary.strip()}"
+                label = diag.caption or diag.filename
+                summary = diag.summary.strip()
+                if summary:
+                    line = f"- {diag.diagram_id} ({label}): {summary}"
+                else:
+                    page_note = f", p.{diag.page_number}" if diag.page_number is not None else ""
+                    line = f"- {diag.diagram_id} ({label}{page_note}): Lecture figure available via show_figure."
                 if diag.components:
                     line += f" Components: {', '.join(diag.components)}."
                 if diag.relationships:
@@ -235,11 +245,14 @@ def assemble_live_prompt(
     instruction_text = turn_instruction.strip()
     instruction_tokens = estimate_tokens(instruction_text)
 
+    # Keep the volatile board summary and pointer in the trailing user message
+    # so messages[0] and messages[1] stay byte-identical across turns for KV-cache reuse.
+    final_user_text = "\n\n".join(part for part in (board_text, instruction_text) if part.strip())
     pre_messages = _build_messages(
         system_text,
-        [profile_text, objective_text, board_text, summary_text],
+        [profile_text, objective_text, summary_text],
         windowed_turns,
-        instruction_text,
+        final_user_text,
     )
     pre_trim_total = sum(estimate_tokens(m.content) for m in pre_messages)
     handoff_threshold = int(budget_max * handoff_ratio)
@@ -255,9 +268,9 @@ def assemble_live_prompt(
         evicted += 1
         messages = _build_messages(
             system_text,
-            [profile_text, objective_text, board_text, summary_text],
+            [profile_text, objective_text, summary_text],
             kept_turns,
-            instruction_text,
+            final_user_text,
         )
         total_tokens = sum(estimate_tokens(m.content) for m in messages)
 
@@ -268,9 +281,9 @@ def assemble_live_prompt(
         summary_tokens = estimate_tokens(summary_text)
         messages = _build_messages(
             system_text,
-            [profile_text, objective_text, board_text, summary_text],
+            [profile_text, objective_text, summary_text],
             kept_turns,
-            instruction_text,
+            final_user_text,
         )
         total_tokens = sum(estimate_tokens(m.content) for m in messages)
 
@@ -279,11 +292,12 @@ def assemble_live_prompt(
         target_instr = max(16, instruction_tokens - overflow - 4)
         instruction_text = _trim_to_tokens(instruction_text, target_instr)
         instruction_tokens = estimate_tokens(instruction_text)
+        final_user_text = "\n\n".join(part for part in (board_text, instruction_text) if part.strip())
         messages = _build_messages(
             system_text,
-            [profile_text, objective_text, board_text, summary_text],
+            [profile_text, objective_text, summary_text],
             kept_turns,
-            instruction_text,
+            final_user_text,
         )
         total_tokens = sum(estimate_tokens(m.content) for m in messages)
 

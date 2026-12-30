@@ -5,34 +5,27 @@ import base64
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 import contextlib
 import json
+import logging
 import re
+import time
 from typing import Any
 import uuid
 
-from app.models.dsl import (
-    Beat,
-    get_tutor_turn_json_schema,
-    repair_json_text,
-    sanitize_single_beat,
-    sanitize_tutor_turn,
-)
-from app.providers.base import (
-    LLMProvider,
-    LLMRequest,
-    LLMStreamChunk,
-    json_schema_format,
-)
-from app.providers.errors import (
-    ModelNotInstalledError,
-    ProviderCancelledError,
-    ProviderUnavailableError,
-)
+from app.models.dsl import Beat, get_tutor_turn_json_schema, repair_json_text, sanitize_single_beat, sanitize_tutor_turn
+from app.models.dsl_sanitizer import MAX_BEATS_PER_TURN
+from app.providers.base import LLMProvider, LLMRequest, LLMStreamChunk, ReasoningMode, TTSResult, json_schema_format
+from app.providers.errors import ModelNotInstalledError, ProviderCancelledError, ProviderUnavailableError
 from app.providers.registry import ProviderRegistry
 from app.session.orchestrator import PreparedTurnContext, SessionOrchestrator
+from app.session.telemetry import TurnMetrics, log_turn_metrics
+from app.session.tts_prefetch import TTSPrefetchPipeline, tts_concurrency_for
+
+logger = logging.getLogger(__name__)
 
 TurnEventEmitter = Callable[[dict[str, Any]], Awaitable[None]]
 
 LIVE_TURN_MAX_TOKENS: int = 1200
+REMOTE_LOW_THINK_LIVE_MAX_TOKENS: int = 2000
 
 _BEATS_ARRAY_RE = re.compile(r'"beats"\s*:\s*\[')
 
@@ -132,6 +125,13 @@ class IncrementalBeatExtractor:
                 break
             if self._scan_buf[0] != "{":
                 self._beats_closed = True
+                break
+            if self._emitted_count >= MAX_BEATS_PER_TURN:
+                self._beats_closed = True
+                self._scan_buf = ""
+                self.warnings.append(
+                    f"Applied beat cap: kept first {MAX_BEATS_PER_TURN} beats (truncated remaining streamed beats)"
+                )
                 break
 
             depth = 0
@@ -234,27 +234,34 @@ class TurnRunner:
         self.active_task: asyncio.Task[None] | None = None
         self.cancel_event: asyncio.Event | None = None
         self.active_turn_id: str | None = None
+        self.active_turn_seq: int = 0
         self._cancelling: bool = False
         self._closing: bool = False
 
-    async def start_turn(self, prepared: PreparedTurnContext) -> str:
+    async def start_turn(self, prepared: PreparedTurnContext, *, stt_ms: float | None = None) -> str:
         if self.active_task is not None and not self.active_task.done():
             await self.cancel_active_turn()
 
         turn_id = f"turn-{uuid.uuid4().hex[:8]}"
         cancel_event = asyncio.Event()
+        turn_seq = self._orchestrator.next_turn_seq()
         self.active_turn_id = turn_id
+        self.active_turn_seq = turn_seq
         self.cancel_event = cancel_event
         self._cancelling = False
-        self.active_task = asyncio.create_task(
-            self._run_turn(turn_id, prepared, cancel_event)
-        )
+        self.active_task = asyncio.create_task(self._run_turn(turn_id, prepared, cancel_event, turn_seq, stt_ms))
         return turn_id
+
+    async def _emit_timed(self, payload: dict[str, Any], metrics: TurnMetrics) -> None:
+        t0 = time.perf_counter()
+        await self._emit(payload)
+        metrics.ws_dispatch_ms += (time.perf_counter() - t0) * 1000.0
 
     async def cancel_active_turn(self) -> bool:
         task = self.active_task
         cancel_event = self.cancel_event
         turn_id = self.active_turn_id
+        turn_seq = self.active_turn_seq
         if task is None or task.done():
             self.active_task = None
             self.active_turn_id = None
@@ -272,7 +279,7 @@ class TurnRunner:
         self._cancelling = False
 
         if not self._closing and turn_id is not None:
-            await self._emit({"type": "TURN_CANCELLED", "turn_id": turn_id})
+            await self._emit({"type": "TURN_CANCELLED", "turn_id": turn_id, "turn_seq": turn_seq})
         return True
 
     async def wait_current_turn(self) -> None:
@@ -291,16 +298,26 @@ class TurnRunner:
         prepared: PreparedTurnContext,
         cancel_event: asyncio.Event,
     ) -> AsyncIterator[LLMStreamChunk]:
+        is_local = llm.provider_id == "local_llama"
+        live_reasoning_mode: ReasoningMode = (
+            "off" if is_local else getattr(self._provider_registry, "live_reasoning_mode", "low")
+        )
+        max_tokens = (
+            REMOTE_LOW_THINK_LIVE_MAX_TOKENS
+            if not is_local and live_reasoning_mode == "low"
+            else LIVE_TURN_MAX_TOKENS
+        )
         response_format: dict[str, Any] | None = (
             _tutor_turn_json_schema_format()
-            if llm.provider_id == "local_llama"
+            if is_local
             else {"type": "json_object"}
         )
         request = LLMRequest(
             messages=prepared.budget_report.messages,
-            max_tokens=LIVE_TURN_MAX_TOKENS,
+            max_tokens=max_tokens,
             temperature=0.2,
             enable_thinking=False,
+            reasoning_mode=live_reasoning_mode,
             response_format=response_format,
         )
         received_any = False
@@ -322,150 +339,116 @@ class TurnRunner:
         async for chunk in llm.stream(fallback_request, cancel_event=cancel_event):
             yield chunk
 
-    async def _emit_beat(
+    async def _emit_beat_result(
         self,
         *,
         turn_id: str,
+        turn_seq: int,
         beat: Beat,
         beat_index: int,
+        tts_result: TTSResult | None,
+        tts_err: Exception | None,
+        tts_ms: float,
         cancel_event: asyncio.Event,
         tts_state: dict[str, bool],
+        metrics: TurnMetrics,
     ) -> bool:
         if cancel_event.is_set():
             return False
 
+        if self._orchestrator.mode == "quiz" and beat.actions:
+            beat = beat.model_copy(update={"actions": []})
+
         branch_event = self._orchestrator.record_committed_beat(beat)
         if branch_event is not None:
             if branch_event["event"] == "branch_opened":
-                await self._emit(
-                    {
-                        "type": "BRANCH_OPENED",
-                        "turn_id": turn_id,
-                        "branch": branch_event["branch"].model_dump(mode="json"),
-                    }
-                )
+                await self._emit_timed({"type": "BRANCH_OPENED", "turn_id": turn_id, "turn_seq": turn_seq, "branch": branch_event["branch"].model_dump(mode="json")}, metrics)
             elif branch_event["event"] == "branch_closed":
-                await self._emit(
-                    {
-                        "type": "BRANCH_CLOSED",
-                        "turn_id": turn_id,
-                        "branch": branch_event["branch"].model_dump(mode="json"),
-                        "duration_s": branch_event.get("duration_s", 0.0),
-                    }
-                )
+                await self._emit_timed({"type": "BRANCH_CLOSED", "turn_id": turn_id, "turn_seq": turn_seq, "branch": branch_event["branch"].model_dump(mode="json"), "duration_s": branch_event.get("duration_s", 0.0)}, metrics)
 
         if cancel_event.is_set():
             return False
 
-        await self._emit(
-            {
-                "type": "BEAT_ACTIONS",
-                "turn_id": turn_id,
-                "beat_id": beat.beat_id,
-                "beat_index": beat_index,
-                "beat": beat.model_dump(mode="json"),
-            }
-        )
+        await self._emit_timed({"type": "BEAT_ACTIONS", "turn_id": turn_id, "turn_seq": turn_seq, "beat_id": beat.beat_id, "beat_index": beat_index, "beat": beat.model_dump(mode="json")}, metrics)
 
         if cancel_event.is_set():
             return False
 
-        if not tts_state["unavailable"]:
-            tts = self._provider_registry.get_tts()
-            try:
-                tts_result = await tts.synthesize(
-                    beat.speech_text,
-                    language=self._orchestrator.language,
-                    cancel_event=cancel_event,
-                )
-            except (ModelNotInstalledError, ProviderUnavailableError) as exc:
-                tts_state["unavailable"] = True
-                if not cancel_event.is_set():
-                    await self._emit(
-                        {
-                            "type": "ERROR",
-                            "turn_id": turn_id,
-                            "code": "tts_unavailable",
-                            "message": str(exc),
-                            "recoverable": True,
-                        }
-                    )
-            else:
-                if cancel_event.is_set():
-                    return False
-                if tts_result.audio_bytes:
-                    await self._emit(
-                        {
-                            "type": "TTS_AUDIO_CHUNK",
-                            "turn_id": turn_id,
-                            "beat_id": beat.beat_id,
-                            "chunk_index": 0,
-                            "media_type": tts_result.media_type,
-                            "voice": tts_result.voice,
-                            "audio_b64": base64.b64encode(tts_result.audio_bytes).decode(
-                                "ascii"
-                            ),
-                        }
-                    )
+        if isinstance(tts_err, ModelNotInstalledError):
+            if not tts_state["missing"]:
+                tts_state["missing"] = True
+                await self._emit_timed({"type": "ERROR", "turn_id": turn_id, "turn_seq": turn_seq, "code": "tts_unavailable", "message": str(tts_err), "recoverable": True}, metrics)
+        elif tts_err is not None:
+            logger.warning("Transient TTS failure on turn %s beat %s: %s", turn_id, beat.beat_id, tts_err)
+        elif tts_result is not None and not tts_state["missing"]:
+            metrics.tts_beat_ms.append(tts_ms)
+            if tts_result.audio_bytes:
+                await self._emit_timed({
+                    "type": "TTS_AUDIO_CHUNK", "turn_id": turn_id, "turn_seq": turn_seq, "beat_id": beat.beat_id,
+                    "chunk_index": 0, "media_type": tts_result.media_type, "voice": tts_result.voice,
+                    "audio_b64": base64.b64encode(tts_result.audio_bytes).decode("ascii"),
+                }, metrics)
 
         if cancel_event.is_set():
             return False
 
-        await self._emit(
-            {
-                "type": "BEAT_DONE",
-                "turn_id": turn_id,
-                "beat_id": beat.beat_id,
-                "beat_index": beat_index,
-            }
-        )
+        await self._emit_timed({"type": "BEAT_DONE", "turn_id": turn_id, "turn_seq": turn_seq, "beat_id": beat.beat_id, "beat_index": beat_index}, metrics)
         return True
 
     async def _run_turn(
-        self,
-        turn_id: str,
-        prepared: PreparedTurnContext,
-        cancel_event: asyncio.Event,
+        self, turn_id: str, prepared: PreparedTurnContext,
+        cancel_event: asyncio.Event, turn_seq: int = 0, stt_ms: float | None = None,
     ) -> None:
-        extractor = IncrementalBeatExtractor(
-            existing_ids=prepared.existing_canvas_ids,
-            branch_depth=prepared.branch_depth,
-        )
+        extractor = IncrementalBeatExtractor(existing_ids=prepared.existing_canvas_ids, branch_depth=prepared.branch_depth)
         committed_beats: list[Beat] = []
-        tts_state = {"unavailable": False}
+        tts_state = {"missing": False}
+        metrics = TurnMetrics(turn_id=turn_id, turn_seq=turn_seq, stt_ms=stt_ms)
+        t_turn = time.perf_counter()
+        tts = self._provider_registry.get_tts()
+        pipeline = TTSPrefetchPipeline(
+            tts=tts,
+            language=self._orchestrator.language,
+            cancel_event=cancel_event,
+            max_concurrency=tts_concurrency_for(tts),
+        )
+        dispatcher_task: asyncio.Task[None] | None = None
+
+        async def _drain_pipeline() -> None:
+            await pipeline.cancel_and_drain()
+            if dispatcher_task is not None and not dispatcher_task.done():
+                dispatcher_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await dispatcher_task
+
+        async def _dispatch_beats() -> None:
+            async for beat_index, beat, tts_result, tts_err, tts_ms in pipeline.iter_ordered_results():
+                ok = await self._emit_beat_result(
+                    turn_id=turn_id, turn_seq=turn_seq, beat=beat, beat_index=beat_index,
+                    tts_result=tts_result, tts_err=tts_err, tts_ms=tts_ms,
+                    cancel_event=cancel_event, tts_state=tts_state, metrics=metrics,
+                )
+                if not ok:
+                    return
+                committed_beats.append(beat)
 
         try:
             if prepared.handoff_written is not None and not cancel_event.is_set():
-                await self._emit(
-                    {
-                        "type": "HANDOFF_WRITTEN",
-                        "handoff": prepared.handoff_written.model_dump(mode="json"),
-                        "switch_to_language": None,
-                    }
-                )
+                await self._emit_timed({"type": "HANDOFF_WRITTEN", "turn_seq": turn_seq, "handoff": prepared.handoff_written.model_dump(mode="json"), "switch_to_language": None}, metrics)
             if prepared.immediate_branch_closed is not None and not cancel_event.is_set():
-                await self._emit(
-                    {
-                        "type": "BRANCH_CLOSED",
-                        "turn_id": turn_id,
-                        "branch": prepared.immediate_branch_closed.model_dump(mode="json"),
-                    }
-                )
+                await self._emit_timed({"type": "BRANCH_CLOSED", "turn_id": turn_id, "turn_seq": turn_seq, "branch": prepared.immediate_branch_closed.model_dump(mode="json")}, metrics)
 
             if cancel_event.is_set():
                 return
 
-            await self._emit(
-                {
-                    "type": "TURN_STARTED",
-                    "turn_id": turn_id,
-                    "turn_kind": prepared.turn_kind,
-                    "trigger": prepared.trigger,
-                    "prompt_tokens": prepared.budget_report.total_tokens,
-                }
-            )
+            await self._emit_timed({
+                "type": "TURN_STARTED", "turn_id": turn_id, "turn_seq": turn_seq, "turn_kind": prepared.turn_kind,
+                "trigger": prepared.trigger, "prompt_tokens": prepared.budget_report.total_tokens,
+            }, metrics)
 
+            dispatcher_task = asyncio.create_task(_dispatch_beats())
+            enqueued_count = 0
             llm = self._provider_registry.get_llm()
+            t_llm = time.perf_counter()
             async for chunk in self._stream_llm(llm, prepared, cancel_event):
                 if cancel_event.is_set():
                     return
@@ -473,91 +456,63 @@ class TurnRunner:
                     extractor.had_think_leak = True
                 if not chunk.text:
                     continue
-                for beat in extractor.feed(chunk.text):
-                    if not await self._emit_beat(
-                        turn_id=turn_id,
-                        beat=beat,
-                        beat_index=len(committed_beats),
-                        cancel_event=cancel_event,
-                        tts_state=tts_state,
-                    ):
-                        return
-                    committed_beats.append(beat)
+                if metrics.llm_ttft_ms is None:
+                    metrics.llm_ttft_ms = (time.perf_counter() - t_llm) * 1000.0
+                t_san = time.perf_counter()
+                fed_beats = extractor.feed(chunk.text)
+                metrics.sanitizer_ms += (time.perf_counter() - t_san) * 1000.0
+                for beat in fed_beats:
+                    pipeline.enqueue(enqueued_count, beat)
+                    enqueued_count += 1
+            metrics.llm_total_ms = (time.perf_counter() - t_llm) * 1000.0
 
             if cancel_event.is_set():
                 return
 
-            for beat in extractor.finalize():
-                if not await self._emit_beat(
-                    turn_id=turn_id,
-                    beat=beat,
-                    beat_index=len(committed_beats),
-                    cancel_event=cancel_event,
-                    tts_state=tts_state,
-                ):
-                    return
-                committed_beats.append(beat)
+            t_san = time.perf_counter()
+            tail_beats = extractor.finalize()
+            metrics.sanitizer_ms += (time.perf_counter() - t_san) * 1000.0
+            for beat in tail_beats:
+                pipeline.enqueue(enqueued_count, beat)
+                enqueued_count += 1
+            pipeline.finish()
+            await dispatcher_task
 
             if cancel_event.is_set():
                 return
 
             if not committed_beats:
-                await self._emit(
-                    {
-                        "type": "ERROR",
-                        "turn_id": turn_id,
-                        "code": "invalid_dsl_output",
-                        "message": "Tutor response contained no valid whiteboard beats.",
-                        "recoverable": True,
-                    }
-                )
+                await self._emit_timed({"type": "ERROR", "turn_id": turn_id, "turn_seq": turn_seq, "code": "invalid_dsl_output", "message": "Tutor response contained no valid whiteboard beats.", "recoverable": True}, metrics)
 
-            objective_complete = self._orchestrator.finalize_committed_turn(
-                prepared, committed_beats
-            )
-            await self._emit(
-                {
-                    "type": "TURN_DONE",
-                    "turn_id": turn_id,
-                    "committed_beat_count": len(committed_beats),
-                    "objective_complete": objective_complete,
-                    "had_think_leak": extractor.had_think_leak,
-                }
-            )
-            await self._emit(
-                {
-                    "type": "SESSION_STATE",
-                    "snapshot": self._orchestrator.snapshot().model_dump(mode="json"),
-                }
-            )
+            objective_complete = self._orchestrator.finalize_committed_turn(prepared, committed_beats)
+            metrics.warnings_count = len(extractor.warnings)
+            metrics.dropped_actions_count = extractor.dropped_actions
+            metrics.total_ms = (time.perf_counter() - t_turn) * 1000.0
+            log_turn_metrics(logger, metrics)
+            await self._emit_timed({
+                "type": "TURN_DONE", "turn_id": turn_id, "turn_seq": turn_seq, "committed_beat_count": len(committed_beats),
+                "objective_complete": objective_complete, "had_think_leak": extractor.had_think_leak,
+                "timings": metrics.to_payload(),
+            }, metrics)
+            await self._emit({"type": "SESSION_STATE", "snapshot": self._orchestrator.snapshot().model_dump(mode="json")})
         except (ProviderCancelledError, asyncio.CancelledError):
+            await _drain_pipeline()
             if not self._cancelling and not self._closing:
-                await self._emit({"type": "TURN_CANCELLED", "turn_id": turn_id})
+                await self._emit({"type": "TURN_CANCELLED", "turn_id": turn_id, "turn_seq": turn_seq})
         except (ProviderUnavailableError, ModelNotInstalledError) as exc:
-            if not cancel_event.is_set() and not self._closing:
-                await self._emit(
-                    {
-                        "type": "ERROR",
-                        "turn_id": turn_id,
-                        "code": "llm_unavailable",
-                        "message": str(exc),
-                        "recoverable": True,
-                    }
-                )
-                await self._emit({"type": "TURN_CANCELLED", "turn_id": turn_id})
+            was_cancelled = cancel_event.is_set()
+            await _drain_pipeline()
+            if not was_cancelled and not self._closing:
+                await self._emit({"type": "ERROR", "turn_id": turn_id, "turn_seq": turn_seq, "code": "llm_unavailable", "message": str(exc), "recoverable": True})
+                await self._emit({"type": "TURN_CANCELLED", "turn_id": turn_id, "turn_seq": turn_seq})
         except Exception as exc:
-            if not cancel_event.is_set() and not self._closing:
-                await self._emit(
-                    {
-                        "type": "ERROR",
-                        "turn_id": turn_id,
-                        "code": "llm_error",
-                        "message": str(exc) or exc.__class__.__name__,
-                        "recoverable": True,
-                    }
-                )
-                await self._emit({"type": "TURN_CANCELLED", "turn_id": turn_id})
+            was_cancelled = cancel_event.is_set()
+            await _drain_pipeline()
+            if not was_cancelled and not self._closing:
+                await self._emit({"type": "ERROR", "turn_id": turn_id, "turn_seq": turn_seq, "code": "llm_error", "message": str(exc) or exc.__class__.__name__, "recoverable": True})
+                await self._emit({"type": "TURN_CANCELLED", "turn_id": turn_id, "turn_seq": turn_seq})
         finally:
+            await _drain_pipeline()
             if self.active_turn_id == turn_id and not self._cancelling:
                 self.active_task = None
                 self.active_turn_id = None

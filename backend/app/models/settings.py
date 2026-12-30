@@ -4,6 +4,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 EquationRenderMode = Literal["unicode", "svg"]
+ReasoningMode = Literal["off", "low", "default"]
 
 
 class ProviderSettings(BaseModel):
@@ -13,6 +14,9 @@ class ProviderSettings(BaseModel):
     llm_base_url: str = ""
     llm_model: str = ""
     llm_api_key: str = ""
+    prep_reasoning_mode: ReasoningMode = "low"
+    live_reasoning_mode: ReasoningMode = "low"
+    llm_ctx_size: int = Field(default=16384, ge=2048, le=262144)
 
     vision_provider: Literal[
         "local_llama_vision", "openai_compatible_vision", "gemini_free_vision"
@@ -26,11 +30,12 @@ class ProviderSettings(BaseModel):
     stt_model: str = ""
     stt_api_key: str = ""
 
-    tts_provider: Literal["piper_local", "edge_tts"] = "piper_local"
+    tts_provider: Literal["piper_local", "edge_tts", "kokoro_local"] = "edge_tts"
     piper_voice_en: str = "en_US-lessac-medium.onnx"
     piper_voice_ar: str = "ar_JO-kareem-medium.onnx"
     edge_voice_en: str = "en-US-AndrewNeural"
     edge_voice_ar: str = "ar-EG-ShakirNeural"
+    kokoro_voice_en: str = "af_heart"
 
 
 class AppSettings(BaseModel):
@@ -51,6 +56,7 @@ class AppSettings(BaseModel):
     stt_cache_root: str = r"D:\ai-cache"
     docling_cache_dir: str = r"D:\ai-cache\docling"
     piper_voices_dir: str = r"D:\ai-cache\piper-voices"
+    kokoro_models_dir: str = r"D:\ai-cache\kokoro"
     providers: ProviderSettings = Field(default_factory=ProviderSettings)
 
     @field_validator("llama_server_url")

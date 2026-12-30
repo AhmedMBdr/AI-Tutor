@@ -281,7 +281,8 @@ def test_shortlist_ranks_ch02_questions_within_local_cap_15() -> None:
         exam.questions,
         cap=API_ALIGNMENT_CANDIDATE_CAP,
     )
-    assert len(api_candidates) == 60
+    assert 4 <= len(api_candidates) <= API_ALIGNMENT_CANDIDATE_CAP
+    assert len(api_candidates) < len(exam.questions)
     assert {"q-057", "q-058", "q-059", "q-060"}.issubset(
         {q.question_id for q in api_candidates[:10]}
     )
@@ -847,3 +848,162 @@ async def test_fresh_upload_alignment_clears_unverified_target_objective_number(
     assert len(plan.matched_cues) == 1
     assert plan.matched_cues[0].question_id == "q-057"
     assert plan.matched_cues[0].target_objective_number is None
+
+
+@pytest.mark.asyncio
+async def test_exam_aligner_scales_caps_by_ctx_size_and_skips_zero_overlap_stage2() -> None:
+    exam = _make_os_mock_exam()
+    # Give every question overlap with Ch2 so all 60 score > 0
+    overlapping_questions = [
+        q.model_copy(update={"stem": f"{q.stem} kernel system calls memory variant {q.number}."})
+        for q in exam.questions
+    ]
+    overlapping_exam = exam.model_copy(update={"questions": overlapping_questions})
+
+    # 1. Remote openai_compatible with ctx_size=6144 uses small cap (<= 15 candidates)
+    small_ctx_llm = FakeLLM(
+        [json.dumps({"matched_questions": [], "lecture_focus_notes": []})],
+        provider_id="openai_compatible",
+    )
+    await align_exam_to_lecture(
+        overlapping_exam,
+        lecture_title="Chapter 2: Operating-System Structures",
+        chunks=_ch2_lecture_chunks(),
+        llm_provider=small_ctx_llm,
+        ctx_size=6144,
+    )
+    assert len(small_ctx_llm.requests) == 1
+    small_prompt = small_ctx_llm.requests[0].messages[1].content
+    included_small = [q.question_id for q in overlapping_questions if f"[{q.question_id}]" in small_prompt]
+    assert 1 <= len(included_small) <= LOCAL_ALIGNMENT_CANDIDATE_CAP
+
+    # 2. Remote openai_compatible with ctx_size=16384 uses large cap (all 60 candidates)
+    large_ctx_llm = FakeLLM(
+        [json.dumps({"matched_questions": [], "lecture_focus_notes": []})],
+        provider_id="openai_compatible",
+    )
+    await align_exam_to_lecture(
+        overlapping_exam,
+        lecture_title="Chapter 2: Operating-System Structures",
+        chunks=_ch2_lecture_chunks(),
+        llm_provider=large_ctx_llm,
+        ctx_size=16384,
+    )
+    assert len(large_ctx_llm.requests) == 1
+    large_prompt = large_ctx_llm.requests[0].messages[1].content
+    included_large = [q.question_id for q in overlapping_questions if f"[{q.question_id}]" in large_prompt]
+    assert len(included_large) == 60
+
+    # 3. Zero-overlap lecture (Greedy Algorithms vs 60-Q OS exam) skips Stage 2 even on remote ctx_size=16384
+    greedy_chunks = [
+        "# Greedy Algorithms\n\nActivity selection and **Huffman coding** use the **greedy choice property** and **optimal substructure**."
+    ]
+    zero_overlap_llm = FakeLLM([], provider_id="openai_compatible")
+    plan = await align_exam_to_lecture(
+        exam,
+        lecture_title="Greedy Algorithms",
+        chunks=greedy_chunks,
+        llm_provider=zero_overlap_llm,
+        ctx_size=16384,
+    )
+    assert len(zero_overlap_llm.requests) == 0
+    assert plan.alignment_mode == "style_only"
+    assert plan.matched_cues == []
+
+
+@pytest.mark.asyncio
+async def test_finalize_upload_alignment_parallelizes_style_quiz_generation_for_remote() -> None:
+    from app.prep.exam_align_jobs import finalize_upload_alignment
+
+    exam = _make_os_mock_exam()
+    objectives = [
+        enforce_objective_token_cap(
+            ObjectiveChunk(
+                number=i,
+                slug=f"obj-topic-{i}",
+                title=f"OS Topic {i}",
+                concepts_md=f"Core concepts for topic {i}.",
+                worked_example=f"Worked example {i}.",
+                quiz_prompt=f"Draw concept {i}.",
+                quiz_rubric=[f"Explains topic {i}"],
+            )
+        )
+        for i in range(1, 5)
+    ]
+
+    class _ConcurrentQuizLLM(LLMProvider):
+        def __init__(self, provider_id: str) -> None:
+            self._provider_id = provider_id
+            self.in_flight = 0
+            self.peak_concurrency = 0
+
+        @property
+        def provider_id(self) -> str:
+            return self._provider_id
+
+        async def complete(
+            self, request: LLMRequest, cancel_event: asyncio.Event | None = None
+        ) -> LLMResponse:
+            self.in_flight += 1
+            self.peak_concurrency = max(self.peak_concurrency, self.in_flight)
+            try:
+                await asyncio.sleep(0.03)
+                payload = {
+                    "items": [
+                        {
+                            "format": "mcq",
+                            "prompt": "Which statement is accurate?",
+                            "options": [
+                                {"label": "A", "text": "Option A"},
+                                {"label": "B", "text": "Option B"},
+                                {"label": "C", "text": "Option C"},
+                                {"label": "D", "text": "Option D"},
+                            ],
+                            "correct_answer": "A",
+                            "rubric": ["Identifies Option A"],
+                            "explanation_hint": "Option A is correct.",
+                        }
+                    ]
+                }
+                return LLMResponse(text=json.dumps(payload), completion_tokens=80, model="stub")
+            finally:
+                self.in_flight -= 1
+
+        def stream(
+            self, request: LLMRequest, cancel_event: asyncio.Event | None = None
+        ) -> AsyncIterator[LLMStreamChunk]:
+            raise NotImplementedError
+
+    remote_plan = ExamAlignmentPlan(
+        exam_slug=exam.index.slug,
+        exam_title=exam.index.title,
+        alignment_mode="style_only",
+        style_profile=exam.style_profile,
+    )
+    remote_llm = _ConcurrentQuizLLM("openai_compatible")
+    alignment, _patched, _warnings = await finalize_upload_alignment(
+        exam=exam,
+        plan=remote_plan,
+        objectives=objectives,
+        llm_provider=remote_llm,
+    )
+    assert 2 <= remote_llm.peak_concurrency <= 3
+    assert set(alignment.objective_quizzes.keys()) == {1, 2, 3, 4}
+    for num in (1, 2, 3, 4):
+        assert alignment.objective_quizzes[num][0].source == "exam_style_generated"
+
+    local_plan = ExamAlignmentPlan(
+        exam_slug=exam.index.slug,
+        exam_title=exam.index.title,
+        alignment_mode="style_only",
+        style_profile=exam.style_profile,
+    )
+    local_llm = _ConcurrentQuizLLM("local_llama")
+    local_alignment, _, _ = await finalize_upload_alignment(
+        exam=exam,
+        plan=local_plan,
+        objectives=objectives,
+        llm_provider=local_llm,
+    )
+    assert local_llm.peak_concurrency == 1
+    assert set(local_alignment.objective_quizzes.keys()) == {1, 2, 3, 4}

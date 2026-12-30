@@ -12,19 +12,22 @@ interface FakeAudioController {
   pauseMock: ReturnType<typeof vi.fn>;
   triggerEnded: () => void;
   triggerError: () => void;
+  triggerLoadedMetadata: (duration: number) => void;
 }
 
-function createFakeAudioHarness(opts: { rejectPlay?: boolean } = {}) {
+function createFakeAudioHarness(opts: { rejectPlay?: boolean; duration?: number } = {}) {
   const created: FakeAudioController[] = [];
   const createdUrls: string[] = [];
   const revokedUrls: string[] = [];
+  const blobsByUrl = new Map<string, Blob>();
   let urlSeq = 0;
 
   const urlApi: UrlApiLike = {
-    createObjectURL: vi.fn(() => {
+    createObjectURL: vi.fn((blob: Blob) => {
       urlSeq += 1;
       const url = `blob:fake-audio-${urlSeq}`;
       createdUrls.push(url);
+      blobsByUrl.set(url, blob);
       return url;
     }),
     revokeObjectURL: vi.fn((url: string) => {
@@ -34,6 +37,7 @@ function createFakeAudioHarness(opts: { rejectPlay?: boolean } = {}) {
 
   const createAudio = vi.fn((src: string): AudioLike => {
     let paused = true;
+    let duration: number | undefined = opts.duration;
     const pauseMock = vi.fn(() => {
       paused = true;
     });
@@ -48,11 +52,15 @@ function createFakeAudioHarness(opts: { rejectPlay?: boolean } = {}) {
       src,
       playbackRate: 1,
       currentTime: 0,
+      get duration() {
+        return duration;
+      },
       get paused() {
         return paused;
       },
       onended: null,
       onerror: null,
+      onloadedmetadata: null,
       play: playMock,
       pause: pauseMock,
     };
@@ -69,11 +77,15 @@ function createFakeAudioHarness(opts: { rejectPlay?: boolean } = {}) {
         paused = true;
         audio.onerror?.();
       },
+      triggerLoadedMetadata: (nextDuration: number) => {
+        duration = nextDuration;
+        audio.onloadedmetadata?.();
+      },
     });
     return audio;
   });
 
-  return { created, createdUrls, revokedUrls, urlApi, createAudio };
+  return { created, createdUrls, revokedUrls, blobsByUrl, urlApi, createAudio };
 }
 
 function toBase64(text: string): string {
@@ -320,5 +332,236 @@ describe("TutorAudioPlayer", () => {
     await vi.advanceTimersByTimeAsync(durAt15x + 50);
     expect(await pBlocked).toEqual({ aborted: false, usedFallback: true });
     expect(blockedHarness.revokedUrls).toEqual(["blob:fake-audio-1"]);
+  });
+
+  it("test_sorts_out_of_order_chunks_and_isolates_turns", async () => {
+    const harness = createFakeAudioHarness();
+    const player = new TutorAudioPlayer({
+      createAudio: harness.createAudio,
+      urlApi: harness.urlApi,
+    });
+
+    // Stray chunk from turn-1 must NOT pollute turn-2:b1.
+    player.enqueueChunk({
+      turnId: "turn-1",
+      beatId: "b1",
+      audioB64: toBase64("STRAY-TURN-1"),
+      mediaType: "audio/wav",
+      chunkIndex: 0,
+    });
+
+    // Out-of-order chunks for turn-2:b1 (chunk 1 arrives before chunk 0, plus duplicate chunk 1).
+    player.enqueueChunk({
+      turnId: "turn-2",
+      beatId: "b1",
+      audioB64: toBase64("CHUNK-ONE"),
+      mediaType: "audio/wav",
+      chunkIndex: 1,
+    });
+    player.enqueueChunk({
+      turnId: "turn-2",
+      beatId: "b1",
+      audioB64: toBase64("CHUNK-ONE-DUP"),
+      mediaType: "audio/wav",
+      chunkIndex: 1,
+    });
+    player.enqueueChunk({
+      turnId: "turn-2",
+      beatId: "b1",
+      audioB64: toBase64("CHUNK-ZERO"),
+      mediaType: "audio/wav",
+      chunkIndex: 0,
+    });
+    player.markBeatAudioComplete("b1", "turn-2");
+
+    const playPromise = player.playBeatSpeech("b1", "Ordered speech", 0, "turn-2");
+    await flushMicrotasks();
+
+    expect(harness.created).toHaveLength(1);
+    const firstText = await harness.blobsByUrl.get(harness.created[0]!.audio.src)!.text();
+    expect(firstText).toBe("CHUNK-ZERO");
+
+    harness.created[0]!.triggerEnded();
+    await flushMicrotasks();
+
+    expect(harness.created).toHaveLength(2);
+    const secondText = await harness.blobsByUrl.get(harness.created[1]!.audio.src)!.text();
+    expect(secondText).toBe("CHUNK-ONE");
+
+    harness.created[1]!.triggerEnded();
+    const res = await playPromise;
+    expect(res).toEqual({ aborted: false, usedFallback: false });
+  });
+
+  it("test_watchdog_advances_when_audio_onended_never_fires_and_respects_pause", async () => {
+    vi.useFakeTimers();
+    const harness = createFakeAudioHarness({ duration: 0.05 });
+    const player = new TutorAudioPlayer({
+      createAudio: harness.createAudio,
+      urlApi: harness.urlApi,
+    });
+
+    player.enqueueChunk({
+      turnId: "t1",
+      beatId: "b-hang",
+      audioB64: toBase64("RIFFshort"),
+      mediaType: "audio/wav",
+      chunkIndex: 0,
+    });
+    player.markBeatAudioComplete("b-hang", "t1");
+
+    let settled = false;
+    const playPromise = player.playBeatSpeech("b-hang", "Short clip", 0, "t1").then((r) => {
+      settled = true;
+      return r;
+    });
+    await flushMicrotasks();
+    expect(harness.created).toHaveLength(1);
+
+    // Advance partway into watchdog (duration 50ms + 1500ms = 1550ms), then pause.
+    await vi.advanceTimersByTimeAsync(700);
+    expect(settled).toBe(false);
+
+    player.pause();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(settled).toBe(false);
+
+    // Resume -> watchdog finishes remaining ~850ms and resolves without onended ever firing.
+    player.resume();
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await playPromise;
+    expect(settled).toBe(true);
+    expect(result).toEqual({ aborted: false, usedFallback: false });
+  });
+
+  it("test_missing_beat_done_times_out_and_advances", async () => {
+    vi.useFakeTimers();
+    const harness = createFakeAudioHarness();
+    const player = new TutorAudioPlayer({
+      createAudio: harness.createAudio,
+      urlApi: harness.urlApi,
+      bufferWaitTimeoutMs: 250,
+    });
+
+    // Never call markBeatAudioComplete -> must time out and advance via reading fallback.
+    const playPromise = player.playBeatSpeech("b-missing-done", "Fallback text.", 0, "t1");
+    await vi.advanceTimersByTimeAsync(250 + estimateReadingDurationMs("Fallback text.", 1) + 100);
+    const result = await playPromise;
+    expect(result).toEqual({ aborted: false, usedFallback: true });
+  });
+
+  it("test_play_ephemeral_audio_plays_while_paused_and_preserves_replay", async () => {
+    const harness = createFakeAudioHarness();
+    const player = new TutorAudioPlayer({
+      createAudio: harness.createAudio,
+      urlApi: harness.urlApi,
+    });
+
+    // Complete a normal beat so lastCompletedBeat is populated.
+    player.enqueueChunk({
+      turnId: "t1",
+      beatId: "b-lesson",
+      audioB64: toBase64("LESSON-AUDIO"),
+      mediaType: "audio/wav",
+      chunkIndex: 0,
+    });
+    player.markBeatAudioComplete("b-lesson", "t1");
+    const lessonPromise = player.playBeatSpeech("b-lesson", "Lesson beat", 0, "t1");
+    await flushMicrotasks();
+    harness.created[0]!.triggerEnded();
+    await lessonPromise;
+    expect(player.hasReplayableBeat()).toBe(true);
+
+    // Pause player, then play ephemeral quiz feedback audio.
+    player.pause();
+    const ephemeralPromise = player.playEphemeralAudio({
+      audioB64: toBase64("QUIZ-FEEDBACK"),
+      mediaType: "audio/wav",
+      fallbackText: "Nice job!",
+    });
+    await flushMicrotasks();
+
+    // Ephemeral audio starts immediately even while paused.
+    expect(harness.created).toHaveLength(2);
+    const ephemeralText = await harness.blobsByUrl.get(harness.created[1]!.audio.src)!.text();
+    expect(ephemeralText).toBe("QUIZ-FEEDBACK");
+
+    harness.created[1]!.triggerEnded();
+    await ephemeralPromise;
+
+    // Replaying last beat must still play the original lesson beat, NOT the ephemeral quiz audio.
+    player.resume();
+    const replayPromise = player.replayLastBeat();
+    await flushMicrotasks();
+    expect(harness.created).toHaveLength(3);
+    const replayText = await harness.blobsByUrl.get(harness.created[2]!.audio.src)!.text();
+    expect(replayText).toBe("LESSON-AUDIO");
+    harness.created[2]!.triggerEnded();
+    await replayPromise;
+  });
+
+  it("test_watchdog_rearms_on_loadedmetadata_for_long_clips_with_initial_nan_duration", async () => {
+    vi.useFakeTimers();
+    const harness = createFakeAudioHarness({ duration: Number.NaN });
+    const player = new TutorAudioPlayer({
+      createAudio: harness.createAudio,
+      urlApi: harness.urlApi,
+    });
+
+    let settled = false;
+    const p = player
+      .playEphemeralAudio({
+        audioB64: toBase64("LONG-QUIZ-FEEDBACK"),
+        mediaType: "audio/wav",
+        fallbackText: "",
+      })
+      .then(() => {
+        settled = true;
+      });
+    await flushMicrotasks();
+    expect(harness.created).toHaveLength(1);
+
+    // Real browser reports duration asynchronously via loadedmetadata (8s clip).
+    harness.created[0]!.triggerLoadedMetadata(8.0);
+
+    // Past the 4s fallback cutoff, audio must still be playing and NOT cut off.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(settled).toBe(false);
+    expect(harness.created[0]!.pauseMock).not.toHaveBeenCalled();
+
+    // Watchdog fires after 8s + 1.5s margin (9.5s total).
+    await vi.advanceTimersByTimeAsync(5000);
+    await p;
+    expect(settled).toBe(true);
+  });
+
+  it("test_overlapping_play_ephemeral_audio_does_not_orphan_newer_audio", async () => {
+    const harness = createFakeAudioHarness();
+    const player = new TutorAudioPlayer({
+      createAudio: harness.createAudio,
+      urlApi: harness.urlApi,
+    });
+
+    const p1 = player.playEphemeralAudio({
+      audioB64: toBase64("EPHEMERAL-1"),
+      mediaType: "audio/wav",
+    });
+    const p2 = player.playEphemeralAudio({
+      audioB64: toBase64("EPHEMERAL-2"),
+      mediaType: "audio/wav",
+    });
+    await flushMicrotasks();
+    await p1;
+
+    expect(harness.created).toHaveLength(2);
+    // Audio #2 must remain tracked: setMuted/setPlaybackRate/stopAll must still affect it.
+    player.setMuted(true);
+    expect(harness.created[1]!.audio.muted).toBe(true);
+    player.setPlaybackRate(1.5);
+    expect(harness.created[1]!.audio.playbackRate).toBe(1.5);
+
+    player.stopAll();
+    await p2;
+    expect(harness.created[1]!.pauseMock).toHaveBeenCalled();
   });
 });

@@ -1,7 +1,9 @@
 import type { Beat } from "./dsl";
+import type { TurnTimings } from "../state/session/turnTelemetry";
 import type { ObjectiveSummary } from "./prep";
 import type { QuizClientWsMessage, QuizServerWsMessage } from "./quiz";
 
+export type { TurnTimings } from "../state/session/turnTelemetry";
 export type { QuizClientWsMessage, QuizServerWsMessage } from "./quiz";
 
 export type SessionLanguage = "en" | "ar-EG";
@@ -79,6 +81,14 @@ export interface SessionHandoffMeta {
   created_at: string;
 }
 
+export interface FigureRef {
+  diagram_id: string;
+  filename: string;
+  asset_url: string;
+  caption: string;
+  page_number: number | null;
+}
+
 export interface SessionStateSnapshot {
   session_id: string;
   lecture_slug: string;
@@ -103,6 +113,7 @@ export interface SessionStateSnapshot {
   last_board_filename: string | null;
   restored_board_scene: Record<string, unknown> | null;
   objectives: ObjectiveSummary[];
+  lecture_figures?: FigureRef[];
 }
 
 export type LessonTrackItemKind =
@@ -157,13 +168,17 @@ export type ClientWsMessage =
       board_scene?: Record<string, unknown> | null;
     };
 
-export type ServerWsMessage =
+type WithOptionalTurnSeq<T> = T extends { type: string }
+  ? T & { turn_seq?: number }
+  : T;
+
+export type ServerWsMessage = WithOptionalTurnSeq<
   | { type: "SESSION_STATE"; snapshot: SessionStateSnapshot }
   | {
       type: "VOICE_TRANSCRIPT";
       text: string;
       language: SessionLanguage;
-      duration_s?: number;
+      duration_s?: number | null;
     }
   | {
       type: "TURN_STARTED";
@@ -200,6 +215,7 @@ export type ServerWsMessage =
       committed_beat_count: number;
       objective_complete: boolean;
       had_think_leak?: boolean;
+      timings?: TurnTimings;
     }
   | { type: "TURN_CANCELLED"; turn_id: string }
   | { type: "BRANCH_OPENED"; turn_id?: string; branch: BranchRecord }
@@ -221,4 +237,5 @@ export type ServerWsMessage =
       code: string;
       message: string;
       recoverable?: boolean;
-    };
+    }
+>;

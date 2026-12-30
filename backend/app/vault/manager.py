@@ -1,38 +1,27 @@
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import re
 from typing import Any
 
-import yaml
+from pydantic import ValidationError
 
 from app.vault.models import (
-    DiagramDescription,
-    LectureDetail,
-    LectureIndex,
-    LectureSummary,
-    ObjectiveChunk,
-    ObjectiveSummary,
-    TeachingStep,
+    DiagramDescription, LectureDetail, LectureIndex, LectureSummary,
+    ObjectiveChunk, ObjectiveSummary, TeachingStep,
+)
+from app.vault.parser_utils import (
+    VaultError, dump_frontmatter, load_json_safe, load_jsonl_safe,
+    parse_frontmatter_tolerant, parse_objective_md,
 )
 
+logger = logging.getLogger(__name__)
 _SUBDIRS = ("profile", "lectures", "sessions", "boards", "telemetry", "exams")
-_PROFILE_FILE = "learning-profile.md"
-_REFLECTIONS_FILE = "reflection-history.md"
-_INDEX_FILE = "index.md"
-_DIAGRAMS_FILE = "diagrams.md"
+_PROFILE_FILE, _REFLECTIONS_FILE = "learning-profile.md", "reflection-history.md"
+_INDEX_FILE, _DIAGRAMS_FILE = "index.md", "diagrams.md"
 _NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
-_FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---(?:\n(.*))?\Z", re.DOTALL)
-# Stop at any known post-concepts objective section while allowing ## subheadings inside concepts_md.
-_CONCEPTS_SECTION_RE = re.compile(
-    r"(?:^|\n)## Core Concepts\n(.*?)(?=\n## (?:Worked Example|Code & Equations|Diagrams|Teaching Steps|Visual Teaching Sequence|Common Misconceptions|Exam Focus|Whiteboard Quiz|Grading Rubric)(?:\n|\Z)|\Z)",
-    re.DOTALL,
-)
-
-
-class VaultError(RuntimeError):
-    pass
 
 
 class VaultNotConfiguredError(VaultError):
@@ -53,45 +42,24 @@ def resolve_ai_tutor_root(vault_path: str | Path) -> Path:
         raise VaultNotConfiguredError("Obsidian vault path is not configured.")
     candidate = Path(raw)
     if not candidate.is_dir():
-        raise VaultNotConfiguredError(
-            f"Obsidian vault path does not exist or is not a directory: {candidate}"
-        )
+        raise VaultNotConfiguredError(f"Obsidian vault path does not exist or is not a directory: {candidate}")
     resolved = candidate.resolve()
     return resolved if resolved.name.lower() == "ai-tutor" else resolved / "AI-Tutor"
 
 
 def slugify(name: str, max_len: int = 64) -> str:
     slug = _NON_SLUG_RE.sub("-", name.lower()).strip("-")
-    if len(slug) > max_len:
-        slug = slug[:max_len].rstrip("-")
-    return slug or "untitled"
+    return (slug[:max_len].rstrip("-") if len(slug) > max_len else slug) or "untitled"
 
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _dump_frontmatter(data: dict[str, Any], body: str) -> str:
-    fm = yaml.safe_dump(data, sort_keys=False, allow_unicode=True).strip()
-    cleaned_body = body.strip()
-    if not cleaned_body:
-        return f"---\n{fm}\n---\n"
-    return f"---\n{fm}\n---\n\n{cleaned_body}\n"
-
-
-def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
-    normalized = text.replace("\r\n", "\n")
-    match = _FRONTMATTER_RE.match(normalized)
-    if not match:
-        raise VaultError("Invalid vault markdown file: missing YAML frontmatter.")
-    parsed = yaml.safe_load(match.group(1))
-    if not isinstance(parsed, dict):
-        raise VaultError("Invalid vault markdown file: frontmatter must be a mapping.")
-    return parsed, (match.group(2) or "").strip()
-
-
-dump_frontmatter = _dump_frontmatter
-parse_frontmatter = _parse_frontmatter
+_dump_frontmatter = dump_frontmatter
+_parse_frontmatter = parse_frontmatter_tolerant
+parse_frontmatter = parse_frontmatter_tolerant
+_parse_objective_md = parse_objective_md
 
 
 def _format_bullets(items: list[str], empty_text: str = "_None_") -> str:
@@ -175,15 +143,7 @@ def _format_objective_md(objective: ObjectiveChunk) -> str:
         sections.append(f"## Exam Focus\n\n{_format_bullets(objective.exam_focus)}")
     sections.append(f"## Whiteboard Quiz\n\n{objective.quiz_prompt.strip()}")
     sections.append(f"## Grading Rubric\n\n{_format_bullets(objective.quiz_rubric)}")
-    body = "\n\n".join(sections)
-    return _dump_frontmatter(objective.model_dump(exclude={"concepts_md"}), body)
-
-
-def _parse_objective_md(text: str) -> ObjectiveChunk:
-    data, body = _parse_frontmatter(text)
-    match = _CONCEPTS_SECTION_RE.search(body)
-    data["concepts_md"] = match.group(1).strip() if match else ""
-    return ObjectiveChunk.model_validate(data)
+    return dump_frontmatter(objective.model_dump(exclude={"concepts_md"}), "\n\n".join(sections))
 
 
 def _format_diagrams_md(diagrams: list[DiagramDescription]) -> str:
@@ -222,16 +182,12 @@ class VaultManager:
         if not parts:
             raise VaultPathEscapeError("Empty vault path.")
         for part in parts:
-            if (
-                not part
-                or not part.strip()
-                or part in (".", "..")
-                or "/" in part
-                or "\\" in part
-                or ":" in part
-                or "\x00" in part
+            bad = (
+                not part or not part.strip() or part in (".", "..")
+                or "/" in part or "\\" in part or ":" in part or "\x00" in part
                 or Path(part).is_absolute()
-            ):
+            )
+            if bad:
                 raise VaultPathEscapeError(f"Invalid vault path segment: {part!r}")
         resolved = self.root.joinpath(*parts).resolve()
         # Verify final resolved path (including symlinks) remains inside AI-Tutor root.
@@ -334,35 +290,35 @@ class VaultManager:
                 index = self.read_lecture_index(entry.name)
             except (VaultPathEscapeError, VaultNotFoundError):
                 continue
-            summaries.append(
-                LectureSummary(
-                    slug=index.slug,
-                    title=index.title,
-                    source_filename=index.source_filename,
-                    objective_count=len(index.objectives),
-                    diagram_count=index.diagram_count,
-                    updated_at=index.updated_at,
-                    warnings=index.warnings,
-                    exam_slug=index.exam_slug,
-                    exam_title=index.exam_title,
-                    exam_alignment_mode=index.exam_alignment_mode,
-                    matched_exam_question_count=index.matched_exam_question_count,
-                )
-            )
+            except (VaultError, ValidationError, ValueError, OSError) as exc:
+                logger.warning("Skipping corrupt lecture %s: %s", entry.name, exc)
+                continue
+            summaries.append(LectureSummary(
+                slug=index.slug, title=index.title, source_filename=index.source_filename,
+                objective_count=len(index.objectives), diagram_count=index.diagram_count,
+                vision_status=index.vision_status, updated_at=index.updated_at,
+                warnings=index.warnings, exam_slug=index.exam_slug, exam_title=index.exam_title,
+                exam_alignment_mode=index.exam_alignment_mode,
+                matched_exam_question_count=index.matched_exam_question_count,
+            ))
         return summaries
 
     def read_lecture_index(self, slug: str) -> LectureIndex:
         index_path = self._safe_path("lectures", slug, _INDEX_FILE)
         if not index_path.is_file():
             raise VaultNotFoundError(f"Lecture not found: {slug}")
-        data, _ = _parse_frontmatter(index_path.read_text(encoding="utf-8"))
+        data, _ = parse_frontmatter_tolerant(index_path.read_text(encoding="utf-8"))
         return LectureIndex.model_validate(data)
 
     def read_lecture_detail(self, slug: str) -> LectureDetail:
         index = self.read_lecture_index(slug)
-        objectives = [self.read_objective(slug, obj.number) for obj in index.objectives]
-        diagrams = self.read_diagram_descriptions(slug)
-        return LectureDetail(index=index, objectives=objectives, diagrams=diagrams)
+        objectives: list[ObjectiveChunk] = []
+        for obj in index.objectives:
+            try:
+                objectives.append(self.read_objective(slug, obj.number))
+            except (VaultError, ValidationError, ValueError, OSError) as exc:
+                logger.warning("Skipping unreadable objective %d in %s: %s", obj.number, slug, exc)
+        return LectureDetail(index=index, objectives=objectives, diagrams=self.read_diagram_descriptions(slug))
 
     def read_objective(self, slug: str, objective_number: int) -> ObjectiveChunk:
         lec_dir = self.lecture_dir(slug)
@@ -408,9 +364,15 @@ class VaultManager:
         diagrams_path = self._safe_path("lectures", slug, _DIAGRAMS_FILE)
         if not diagrams_path.is_file():
             return []
-        data, _ = _parse_frontmatter(diagrams_path.read_text(encoding="utf-8"))
-        raw = data.get("diagrams", [])
-        return [DiagramDescription.model_validate(item) for item in raw]
+        try:
+            data, _ = parse_frontmatter_tolerant(diagrams_path.read_text(encoding="utf-8"))
+            raw_items = data.get("diagrams")
+            if not isinstance(raw_items, list):
+                return []
+            return [DiagramDescription.model_validate(item) for item in raw_items]
+        except (VaultError, ValidationError, ValueError, TypeError, OSError) as exc:
+            logger.warning("Ignoring corrupt diagrams.md for lecture %s: %s", slug, exc)
+            return []
 
     def write_diagram_descriptions(
         self, slug: str, diagrams: list[DiagramDescription]
@@ -465,11 +427,16 @@ class VaultManager:
         payload = json.dumps(scene, indent=2, ensure_ascii=False) + "\n"
         return self._atomic_write_text(board_path, payload)
 
-    def read_board(self, filename: str) -> dict[str, Any]:
+    def read_board(self, filename: str) -> dict[str, Any] | None:
         board_path = self._safe_path("boards", self._board_filename(filename))
         if not board_path.is_file():
             raise VaultNotFoundError(f"Board not found: {filename}")
-        return json.loads(board_path.read_text(encoding="utf-8"))
+        data = load_json_safe(board_path)
+        if not isinstance(data, dict):
+            if data is not None:
+                logger.warning("Board %s is not a JSON object; ignoring.", board_path)
+            return None
+        return data
 
     def append_telemetry_event(self, session_id: str, event: dict[str, Any]) -> Path:
         # Validate raw session_id before appending .jsonl.
@@ -483,11 +450,4 @@ class VaultManager:
 
     def read_telemetry_events(self, session_id: str) -> list[dict[str, Any]]:
         self._safe_path("telemetry", session_id)
-        path = self._safe_path("telemetry", f"{session_id}.jsonl")
-        if not path.is_file():
-            return []
-        return [
-            json.loads(line)
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
+        return load_jsonl_safe(self._safe_path("telemetry", f"{session_id}.jsonl"))

@@ -4,9 +4,9 @@ import { WS_OPEN, type StoreCtx } from "./runtime";
 export type WsClient = ReturnType<typeof createWsClient>;
 
 export function createWsClient(
-  ctx: Pick<StoreCtx, "set" | "rt" | "api" | "createWebSocket">,
+  ctx: Pick<StoreCtx, "set" | "rt" | "api" | "createWebSocket" | "audioPlayer">,
 ) {
-  const { set, rt, api, createWebSocket } = ctx;
+  const { set, rt, api, createWebSocket, audioPlayer } = ctx;
 
   const sendWs = (msg: ClientWsMessage): boolean => {
     if (!rt.ws || rt.ws.readyState !== WS_OPEN) {
@@ -30,6 +30,7 @@ export function createWsClient(
         // Ignore already-closed sockets.
       }
     }
+    rt.startingQuiz = false;
     if (rt.pendingLanguageSwitch) {
       const pending = rt.pendingLanguageSwitch;
       rt.pendingLanguageSwitch = null;
@@ -47,6 +48,9 @@ export function createWsClient(
     onMessage: (msg: ServerWsMessage) => void,
   ) => {
     closeActiveSocket();
+    rt.minAcceptedTurnSeq = 0;
+    rt.lastSeenTurnSeq = 0;
+    rt.startingQuiz = false;
     const url = api.buildSessionWsUrl(sessionId);
     const socket = createWebSocket(url);
     rt.ws = socket;
@@ -82,13 +86,25 @@ export function createWsClient(
         return;
       }
       rt.ws = null;
+      rt.cancelFence += 1;
+      rt.activeDrainId += 1;
+      rt.workQueue = [];
+      rt.turnDonePending = null;
+      rt.pendingAutoNextBeat = false;
+      rt.draining = false;
+      rt.startingQuiz = false;
+      audioPlayer.stopAll();
       set((state) => ({
         wsConnected: false,
+        activeTurnId: null,
+        activeBeatId: null,
         activeVoiceCapture: null,
         latchedPointedElement: null,
-        status: state.activeVoiceCapture !== null ? "idle" : state.status,
+        quiz: state.quiz ? { ...state.quiz, submitting: false } : null,
+        status: "idle",
       }));
-      if (rt.pendingLanguageSwitch) {
+      rt.startingQuiz = false;
+    if (rt.pendingLanguageSwitch) {
         const pending = rt.pendingLanguageSwitch;
         rt.pendingLanguageSwitch = null;
         pending.reject(

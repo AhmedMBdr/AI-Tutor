@@ -1,4 +1,6 @@
+import type { QuizUiState } from "../../../types/quiz";
 import type { MicMode } from "../../../types/session";
+import type { BoardAdapter } from "../../../whiteboard/boardAdapter";
 import {
   getVisibleBoardSummary,
   type PointedElement,
@@ -49,6 +51,29 @@ export function isSamePointedElement(
   );
 }
 
+export function appendQuizStudentSummary(
+  baseSummary: string,
+  quiz: QuizUiState | null,
+  board: BoardAdapter | null,
+): string {
+  if (quiz?.activeItem?.format !== "whiteboard_draw" || !board) {
+    return baseSummary;
+  }
+  const studentEls = board.getStudentElements();
+  if (studentEls.length === 0) {
+    return baseSummary;
+  }
+  const items = studentEls
+    .slice(0, 12)
+    .map((el) => {
+      const label = el.text.trim();
+      return label ? `${el.type}("${label}")` : el.type;
+    })
+    .join(", ");
+  const extra = `Student drawing (${studentEls.length} elements): ${items}`;
+  return baseSummary ? `${baseSummary}\n${extra}` : extra;
+}
+
 export type VoiceActionDeps = Pick<BeatQueue, "cancelLocalTurn"> &
   Pick<WsClient, "sendWs">;
 
@@ -76,6 +101,9 @@ export function createVoiceActions(
     },
 
     beginVoiceBargeIn: (source: "vad" | "ptt") => {
+      if (get().quiz?.submitting) {
+        return;
+      }
       if (get().activeVoiceCapture === source && get().status === "listening") {
         return;
       }
@@ -93,9 +121,13 @@ export function createVoiceActions(
 
       sendWs({ type: "CANCEL_TURN" });
       const activeCanvasIds = engine.getNodes().map((n) => n.semanticId);
-      const boardSummary = getVisibleBoardSummary(engine.getElements(), {
-        pointed: latchedPointedElement,
-      });
+      const boardSummary = appendQuizStudentSummary(
+        getVisibleBoardSummary(engine.getElements(), {
+          pointed: latchedPointedElement,
+        }),
+        get().quiz,
+        rt.board,
+      );
       sendWs({
         type: "COMMITTED_BOARD_SYNC",
         active_canvas_ids: activeCanvasIds,
@@ -119,9 +151,13 @@ export function createVoiceActions(
 
       if (!isSamePointedElement(pointed, speechStartPointed)) {
         const activeCanvasIds = engine.getNodes().map((n) => n.semanticId);
-        const boardSummary = getVisibleBoardSummary(engine.getElements(), {
-          pointed,
-        });
+        const boardSummary = appendQuizStudentSummary(
+          getVisibleBoardSummary(engine.getElements(), {
+            pointed,
+          }),
+          get().quiz,
+          rt.board,
+        );
         sendWs({
           type: "COMMITTED_BOARD_SYNC",
           active_canvas_ids: activeCanvasIds,

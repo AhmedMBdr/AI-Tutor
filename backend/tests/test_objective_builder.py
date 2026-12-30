@@ -327,14 +327,96 @@ async def test_openai_compatible_thinking_exhaustion_retries_with_higher_budget_
     recovering = _ThinkingCloudProvider(fail_both=False)
     objs = await build_objectives("# CPU\nPerformance factors.", lecture_title="4.1", llm_provider=recovering)
     assert len(objs) == 1
-    assert recovering.calls[0].max_tokens >= 4096
-    assert recovering.calls[1].max_tokens >= 4096
-    assert recovering.calls[2].max_tokens > recovering.calls[1].max_tokens
+    assert recovering.calls[0].max_tokens == 800
+    assert recovering.calls[1].max_tokens == 1600
+    assert recovering.calls[2].max_tokens == 1600 + 1024
     assert recovering.calls[2].response_format == {"type": "json_object"}
 
     exhausted = _ThinkingCloudProvider(fail_both=True)
     with pytest.raises(ProviderUnavailableError, match="thinking tokens exhausted"):
         await build_objectives("# CPU\nPerformance factors.", lecture_title="4.1", llm_provider=exhausted)
+
+
+async def test_structured_llm_no_longer_forces_4096_for_remote_with_reasoning_control():
+    from pydantic import BaseModel, ConfigDict
+
+    from app.prep.structured_llm import complete_structured
+    from app.providers.base import ChatMessage
+
+    class _Simple(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        ok: bool
+
+    class _RemoteStub(LLMProvider):
+        def __init__(self, responses: list[LLMResponse]):
+            self._responses = list(responses)
+            self.calls: list[LLMRequest] = []
+
+        @property
+        def provider_id(self) -> str:
+            return "openai_compatible"
+
+        async def complete(self, request: LLMRequest, cancel_event=None) -> LLMResponse:
+            self.calls.append(request)
+            return self._responses.pop(0)
+
+        async def stream(self, request: LLMRequest, cancel_event=None):
+            yield  # pragma: no cover
+
+    # Normal call sends exact max_tokens=800 (never forced to 4096) and forwards reasoning_mode
+    normal_llm = _RemoteStub([LLMResponse(text='{"ok": true}', completion_tokens=10, model="qwen4")])
+    res = await complete_structured(
+        normal_llm,
+        [ChatMessage(role="user", content="ping")],
+        max_tokens=800,
+        schema_name="simple",
+        model_cls=_Simple,
+        context_label="test",
+        pass_name="simple",
+        reasoning_mode="low",
+    )
+    assert res.ok is True
+    assert normal_llm.calls[0].max_tokens == 800
+    assert normal_llm.calls[0].reasoning_mode == "low"
+
+    # Empty response with had_think_leak=True bumps by +1024 only on retry (capped at 4096)
+    leak_llm = _RemoteStub(
+        [
+            LLMResponse(text="", completion_tokens=800, had_think_leak=True, model="qwen4"),
+            LLMResponse(text='{"ok": true}', completion_tokens=20, model="qwen4"),
+        ]
+    )
+    res2 = await complete_structured(
+        leak_llm,
+        [ChatMessage(role="user", content="ping")],
+        max_tokens=800,
+        schema_name="simple",
+        model_cls=_Simple,
+        context_label="test",
+        pass_name="simple",
+        reasoning_mode="low",
+    )
+    assert res2.ok is True
+    assert [c.max_tokens for c in leak_llm.calls] == [800, 1824]
+
+    # Empty response WITHOUT had_think_leak does NOT bump max_tokens
+    non_leak_llm = _RemoteStub(
+        [
+            LLMResponse(text="", completion_tokens=0, had_think_leak=False, model="qwen4"),
+            LLMResponse(text='{"ok": true}', completion_tokens=20, model="qwen4"),
+        ]
+    )
+    res3 = await complete_structured(
+        non_leak_llm,
+        [ChatMessage(role="user", content="ping")],
+        max_tokens=800,
+        schema_name="simple",
+        model_cls=_Simple,
+        context_label="test",
+        pass_name="simple",
+    )
+    assert res3.ok is True
+    assert [c.max_tokens for c in non_leak_llm.calls] == [800, 800]
 
 
 def test_extract_json_object_repairs_common_llm_json_quirks():
@@ -407,3 +489,92 @@ def test_exam_focus_block_ignores_stopwords_when_matching_cues():
     )
     assert "banker algorithm" not in unrelated
     assert "TLB hit rate" not in unrelated
+
+
+async def test_build_objectives_runs_pass2_in_parallel_for_remote_and_serial_for_local():
+    import asyncio
+
+    from app.prep.objective_builder import (
+        LOCAL_OBJECTIVE_CONCURRENCY,
+        REMOTE_OBJECTIVE_CONCURRENCY,
+    )
+
+    assert REMOTE_OBJECTIVE_CONCURRENCY == 3
+    assert LOCAL_OBJECTIVE_CONCURRENCY == 1
+
+    outline_titles = [
+        "Process States",
+        "Context Switching",
+        "CPU Scheduling",
+        "Shared Topic",
+        "Shared Topic",
+    ]
+    outline = {
+        "objectives": [
+            {
+                "title": title,
+                "goal": f"Understand {title}.",
+                "parts": [1],
+                "prerequisites": [outline_titles[idx - 1]] if idx > 0 else [],
+            }
+            for idx, title in enumerate(outline_titles)
+        ]
+    }
+
+    class _ConcurrentTrackingLLM(LLMProvider):
+        def __init__(self, provider_id: str) -> None:
+            self._provider_id = provider_id
+            self.in_flight = 0
+            self.peak_concurrency = 0
+            self.objective_prompts: dict[int, str] = {}
+
+        @property
+        def provider_id(self) -> str:
+            return self._provider_id
+
+        async def complete(self, request: LLMRequest, cancel_event=None) -> LLMResponse:
+            user_text = request.messages[1].content
+            if "PART DIGESTS:" in user_text:
+                return LLMResponse(text=json.dumps(outline), completion_tokens=100, model="stub")
+
+            self.in_flight += 1
+            self.peak_concurrency = max(self.peak_concurrency, self.in_flight)
+            try:
+                await asyncio.sleep(0.03)
+                # Extract "OBJECTIVE N OF 5: <title>"
+                header = next(
+                    ln for ln in user_text.splitlines() if ln.startswith("OBJECTIVE ")
+                )
+                num = int(header.split()[1])
+                self.objective_prompts[num] = user_text
+                payload = _raw_objective_payload(outline_titles[num - 1], pages=[num])
+                return LLMResponse(text=json.dumps(payload), completion_tokens=120, model="stub")
+            finally:
+                self.in_flight -= 1
+
+        async def stream(self, request: LLMRequest, cancel_event=None):
+            yield  # pragma: no cover
+
+    remote_llm = _ConcurrentTrackingLLM("openai_compatible")
+    remote_objs = await build_objectives(
+        "# OS Processes\nProcesses, switching, and scheduling.",
+        lecture_title="OS Lecture",
+        llm_provider=remote_llm,
+    )
+    assert 2 <= remote_llm.peak_concurrency <= 3
+    assert [o.number for o in remote_objs] == [1, 2, 3, 4, 5]
+    assert len({o.slug for o in remote_objs}) == 5
+    assert remote_objs[3].slug == "shared-topic"
+    assert remote_objs[4].slug == "shared-topic-2"
+    assert "ALREADY TAUGHT: Process States, Context Switching" in remote_llm.objective_prompts[3]
+
+    local_llm = _ConcurrentTrackingLLM("local_llama")
+    local_objs = await build_objectives(
+        "# OS Processes\nProcesses, switching, and scheduling.",
+        lecture_title="OS Lecture",
+        llm_provider=local_llm,
+    )
+    assert local_llm.peak_concurrency == 1
+    assert [o.number for o in local_objs] == [1, 2, 3, 4, 5]
+    assert len({o.slug for o in local_objs}) == 5
+    assert "ALREADY TAUGHT: Process States, Context Switching" in local_llm.objective_prompts[3]

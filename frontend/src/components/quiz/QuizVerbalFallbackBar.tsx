@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { QuizVerbalFallbackState } from "../../types/quiz";
 
 export interface QuizVerbalFallbackBarProps {
@@ -13,6 +13,9 @@ export function QuizVerbalFallbackBar({
   onSubmit,
 }: QuizVerbalFallbackBarProps) {
   const [text, setText] = useState("");
+  useEffect(() => {
+    setText("");
+  }, [fallback.itemId]);
   const canSubmit = text.trim().length > 0 && !submitting;
 
   const handleSubmit = () => {
@@ -49,6 +52,7 @@ export function QuizVerbalFallbackBar({
       </div>
 
       <textarea
+        aria-label="Verbal walkthrough explanation"
         rows={3}
         value={text}
         disabled={submitting}

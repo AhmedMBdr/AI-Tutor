@@ -21,10 +21,21 @@ function getSemanticData(el: ExcalidrawElement): SemanticCustomData | null {
   if (!cd || typeof cd.semanticId !== "string" || !cd.semanticId.trim()) {
     return null;
   }
+  const kind = typeof cd.kind === "string" && cd.kind.trim() ? cd.kind : "box";
+  if (kind === "highlight_frame") {
+    return null;
+  }
+  const diagramId =
+    typeof cd.diagramId === "string" && cd.diagramId.trim()
+      ? cd.diagramId
+      : undefined;
+  const semanticId =
+    kind === "mermaid_part" && diagramId ? diagramId : cd.semanticId;
   return {
-    semanticId: cd.semanticId,
-    label: typeof cd.label === "string" && cd.label.trim() ? cd.label : cd.semanticId,
-    kind: typeof cd.kind === "string" && cd.kind.trim() ? cd.kind : "box",
+    semanticId,
+    label: typeof cd.label === "string" && cd.label.trim() ? cd.label : semanticId,
+    kind,
+    diagramId,
     tableId: typeof cd.tableId === "string" ? cd.tableId : undefined,
     rowIndex: typeof cd.rowIndex === "number" ? cd.rowIndex : undefined,
     colIndex: typeof cd.colIndex === "number" ? cd.colIndex : undefined,

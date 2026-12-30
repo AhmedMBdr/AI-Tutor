@@ -10,6 +10,7 @@ import type {
 } from "../sessionStore";
 
 export const WS_OPEN = 1;
+export const MAX_CANCELLED_TURN_IDS = 200;
 
 export type StoreSet = (
   partial:
@@ -30,8 +31,12 @@ export interface SessionRuntime {
   pendingRestoreScene: Record<string, unknown> | null;
   savedLessonBoardBeforeQuiz: Record<string, unknown> | null;
   quizAudioSeq: number;
+  startingQuiz: boolean;
   cancelFence: number;
   trackSeq: number;
+  minAcceptedTurnSeq: number;
+  lastSeenTurnSeq: number;
+  activeDrainId: number;
   draining: boolean;
   workQueue: WorkItem[];
   cancelledTurnIds: Set<string>;
@@ -56,6 +61,21 @@ export interface StoreCtx {
   createWebSocket: (url: string) => WebSocketLike;
 }
 
+export function recordCancelledTurnId(
+  rt: SessionRuntime,
+  turnId: string,
+): void {
+  if (!turnId) return;
+  if (rt.cancelledTurnIds.has(turnId)) return;
+  if (rt.cancelledTurnIds.size >= MAX_CANCELLED_TURN_IDS) {
+    const oldest = rt.cancelledTurnIds.values().next().value;
+    if (oldest !== undefined) {
+      rt.cancelledTurnIds.delete(oldest);
+    }
+  }
+  rt.cancelledTurnIds.add(turnId);
+}
+
 export function createSessionRuntime(): SessionRuntime {
   return {
     ws: null,
@@ -63,8 +83,12 @@ export function createSessionRuntime(): SessionRuntime {
     pendingRestoreScene: null,
     savedLessonBoardBeforeQuiz: null,
     quizAudioSeq: 0,
+    startingQuiz: false,
     cancelFence: 0,
     trackSeq: 0,
+    minAcceptedTurnSeq: 0,
+    lastSeenTurnSeq: 0,
+    activeDrainId: 0,
     draining: false,
     workQueue: [],
     cancelledTurnIds: new Set<string>(),

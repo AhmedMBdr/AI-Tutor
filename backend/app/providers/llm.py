@@ -7,10 +7,19 @@ from typing import Any
 
 import httpx
 
-from app.providers.base import LLMProvider, LLMRequest, LLMResponse, LLMStreamChunk
+from app.providers.base import LLMProvider, LLMRequest, LLMResponse, LLMStreamChunk, ReasoningMode
 from app.providers.errors import ProviderCancelledError, ProviderUnavailableError
 
 _THINK_TAG_RE = re.compile(r"</?think>", re.IGNORECASE)
+
+
+def reasoning_chat_template_kwargs(mode: ReasoningMode) -> dict[str, Any]:
+    """Build top-level chat_template_kwargs without mixing enable_thinking & reasoning_effort."""
+    if mode == "off":
+        return {"chat_template_kwargs": {"enable_thinking": False}}
+    if mode == "low":
+        return {"chat_template_kwargs": {"reasoning_effort": "low"}}
+    return {}
 
 
 def has_think_leak(text: str, reasoning_content: str = "") -> bool:
@@ -31,6 +40,8 @@ def _exc_detail(exc: Exception, secret: str) -> str:
 
 
 class _BaseOpenAIChatLLM(LLMProvider):
+    _allow_strip_chat_template_kwargs: bool = False
+
     def __init__(
         self,
         base_url: str,
@@ -38,6 +49,7 @@ class _BaseOpenAIChatLLM(LLMProvider):
         api_key: str = "",
         client: httpx.AsyncClient | None = None,
         timeout_s: float = 300.0,
+        default_reasoning_mode: ReasoningMode = "default",
     ) -> None:
         self._base_url = base_url.strip().rstrip("/")
         self._default_model = default_model.strip()
@@ -45,6 +57,8 @@ class _BaseOpenAIChatLLM(LLMProvider):
         self._client = client
         self._owns_client = client is None
         self._timeout_s = timeout_s
+        self._default_reasoning_mode: ReasoningMode = default_reasoning_mode
+        self._chat_template_kwargs_supported: bool = True
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -73,17 +87,14 @@ class _BaseOpenAIChatLLM(LLMProvider):
         payload.update(self._extra_payload(request))
         return payload
 
-    async def complete(
-        self, request: LLMRequest, cancel_event: asyncio.Event | None = None
-    ) -> LLMResponse:
-        if cancel_event is not None and cancel_event.is_set():
-            raise ProviderCancelledError(f"{self.provider_id} request cancelled before send")
-
-        url = _chat_completions_url(self._base_url)
+    async def _post_with_cancel(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        cancel_event: asyncio.Event | None,
+    ) -> httpx.Response:
         client = self._get_client()
-        post_task = asyncio.create_task(
-            client.post(url, headers=self._headers(), json=self._build_payload(request, stream=False))
-        )
+        post_task = asyncio.create_task(client.post(url, headers=self._headers(), json=payload))
         cancel_task: asyncio.Task[bool] | None = None
         try:
             if cancel_event is not None:
@@ -94,7 +105,7 @@ class _BaseOpenAIChatLLM(LLMProvider):
                     with contextlib.suppress(asyncio.CancelledError):
                         await post_task
                     raise ProviderCancelledError(f"{self.provider_id} request cancelled")
-            resp = await post_task
+            return await post_task
         except httpx.HTTPError as exc:
             raise ProviderUnavailableError(
                 f"{self.provider_id} request failed: {_exc_detail(exc, self._api_key)}"
@@ -108,6 +119,25 @@ class _BaseOpenAIChatLLM(LLMProvider):
                 cancel_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await cancel_task
+
+    async def complete(
+        self, request: LLMRequest, cancel_event: asyncio.Event | None = None
+    ) -> LLMResponse:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ProviderCancelledError(f"{self.provider_id} request cancelled before send")
+
+        url = _chat_completions_url(self._base_url)
+        payload = self._build_payload(request, stream=False)
+        resp = await self._post_with_cancel(url, payload, cancel_event)
+        if (
+            resp.status_code == 400
+            and self._allow_strip_chat_template_kwargs
+            and "chat_template_kwargs" in payload
+        ):
+            retry_payload = {k: v for k, v in payload.items() if k != "chat_template_kwargs"}
+            resp = await self._post_with_cancel(url, retry_payload, cancel_event)
+            if resp.status_code < 400:
+                self._chat_template_kwargs_supported = False
 
         if resp.status_code >= 400:
             raise ProviderUnavailableError(f"{self.provider_id} returned HTTP {resp.status_code}")
@@ -139,92 +169,103 @@ class _BaseOpenAIChatLLM(LLMProvider):
 
         url = _chat_completions_url(self._base_url)
         client = self._get_client()
+        payload = self._build_payload(request, stream=True)
         completion_tokens: int | None = None
         had_leak = False
         emitted_final = False
 
         try:
-            async with client.stream(
-                "POST", url, headers=self._headers(), json=self._build_payload(request, stream=True)
-            ) as resp:
-                if resp.status_code >= 400:
-                    raise ProviderUnavailableError(f"{self.provider_id} returned HTTP {resp.status_code}")
+            for attempt in range(2):
+                async with client.stream("POST", url, headers=self._headers(), json=payload) as resp:
+                    if (
+                        resp.status_code == 400
+                        and attempt == 0
+                        and self._allow_strip_chat_template_kwargs
+                        and "chat_template_kwargs" in payload
+                    ):
+                        payload = {k: v for k, v in payload.items() if k != "chat_template_kwargs"}
+                        continue
+                    if resp.status_code >= 400:
+                        raise ProviderUnavailableError(f"{self.provider_id} returned HTTP {resp.status_code}")
+                    if attempt == 1:
+                        self._chat_template_kwargs_supported = False
 
-                line_iter = resp.aiter_lines()
-                while True:
-                    if cancel_event is not None:
-                        if cancel_event.is_set():
-                            raise ProviderCancelledError(f"{self.provider_id} stream cancelled")
-                        line_task = asyncio.create_task(anext(line_iter))
-                        cancel_task = asyncio.create_task(cancel_event.wait())
-                        try:
-                            done, _ = await asyncio.wait(
-                                {line_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
-                            )
-                            if cancel_task in done:
-                                line_task.cancel()
-                                with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
-                                    await line_task
+                    line_iter = resp.aiter_lines()
+                    while True:
+                        if cancel_event is not None:
+                            if cancel_event.is_set():
                                 raise ProviderCancelledError(f"{self.provider_id} stream cancelled")
-                            line = line_task.result()
-                        except StopAsyncIteration:
+                            line_task = asyncio.create_task(anext(line_iter))
+                            cancel_task = asyncio.create_task(cancel_event.wait())
+                            try:
+                                done, _ = await asyncio.wait(
+                                    {line_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
+                                )
+                                if cancel_task in done:
+                                    line_task.cancel()
+                                    with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                                        await line_task
+                                    raise ProviderCancelledError(f"{self.provider_id} stream cancelled")
+                                line = line_task.result()
+                            except StopAsyncIteration:
+                                break
+                            finally:
+                                if not line_task.done():
+                                    line_task.cancel()
+                                    with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                                        await line_task
+                                if not cancel_task.done():
+                                    cancel_task.cancel()
+                                    with contextlib.suppress(asyncio.CancelledError):
+                                        await cancel_task
+                        else:
+                            try:
+                                line = await anext(line_iter)
+                            except StopAsyncIteration:
+                                break
+
+                        stripped = line.strip()
+                        if not stripped or not stripped.startswith("data:"):
+                            continue
+                        payload_str = stripped[5:].strip()
+                        if payload_str == "[DONE]":
+                            emitted_final = True
+                            yield LLMStreamChunk(
+                                text="",
+                                is_final=True,
+                                completion_tokens=completion_tokens,
+                                had_think_leak=had_leak,
+                            )
                             break
-                        finally:
-                            if not line_task.done():
-                                line_task.cancel()
-                                with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
-                                    await line_task
-                            if not cancel_task.done():
-                                cancel_task.cancel()
-                                with contextlib.suppress(asyncio.CancelledError):
-                                    await cancel_task
-                    else:
+
                         try:
-                            line = await anext(line_iter)
-                        except StopAsyncIteration:
-                            break
+                            data = json.loads(payload_str)
+                        except ValueError as exc:
+                            raise ProviderUnavailableError(
+                                f"{self.provider_id} returned malformed SSE payload"
+                            ) from exc
 
-                    stripped = line.strip()
-                    if not stripped or not stripped.startswith("data:"):
-                        continue
-                    payload_str = stripped[5:].strip()
-                    if payload_str == "[DONE]":
-                        emitted_final = True
-                        yield LLMStreamChunk(
-                            text="",
-                            is_final=True,
-                            completion_tokens=completion_tokens,
-                            had_think_leak=had_leak,
-                        )
-                        break
+                        usage = data.get("usage")
+                        if isinstance(usage, dict) and usage.get("completion_tokens") is not None:
+                            completion_tokens = int(usage["completion_tokens"])
 
-                    try:
-                        data = json.loads(payload_str)
-                    except ValueError as exc:
-                        raise ProviderUnavailableError(
-                            f"{self.provider_id} returned malformed SSE payload"
-                        ) from exc
+                        choices = data.get("choices") or []
+                        delta = choices[0].get("delta") if choices and isinstance(choices[0], dict) else None
+                        if not isinstance(delta, dict):
+                            continue
 
-                    usage = data.get("usage")
-                    if isinstance(usage, dict) and usage.get("completion_tokens") is not None:
-                        completion_tokens = int(usage["completion_tokens"])
-
-                    choices = data.get("choices") or []
-                    delta = choices[0].get("delta") if choices and isinstance(choices[0], dict) else None
-                    if not isinstance(delta, dict):
-                        continue
-
-                    text = delta.get("content") or ""
-                    reasoning = delta.get("reasoning_content") or ""
-                    chunk_leak = has_think_leak(text, reasoning)
-                    had_leak = had_leak or chunk_leak
-                    if text or chunk_leak:
-                        yield LLMStreamChunk(
-                            text=text,
-                            is_final=False,
-                            completion_tokens=None,
-                            had_think_leak=chunk_leak,
-                        )
+                        text = delta.get("content") or ""
+                        reasoning = delta.get("reasoning_content") or ""
+                        chunk_leak = has_think_leak(text, reasoning)
+                        had_leak = had_leak or chunk_leak
+                        if text or chunk_leak:
+                            yield LLMStreamChunk(
+                                text=text,
+                                is_final=False,
+                                completion_tokens=None,
+                                had_think_leak=chunk_leak,
+                            )
+                break
         except httpx.HTTPError as exc:
             raise ProviderUnavailableError(
                 f"{self.provider_id} stream failed: {_exc_detail(exc, self._api_key)}"
@@ -251,10 +292,17 @@ class LocalLlamaProvider(_BaseOpenAIChatLLM):
         default_model: str = "local",
         client: httpx.AsyncClient | None = None,
         timeout_s: float = 900.0,
+        default_reasoning_mode: ReasoningMode = "off",
     ) -> None:
         if not base_url.strip():
             raise ProviderUnavailableError("local_llama requires a non-empty base_url")
-        super().__init__(base_url=base_url, default_model=default_model, client=client, timeout_s=timeout_s)
+        super().__init__(
+            base_url=base_url,
+            default_model=default_model,
+            client=client,
+            timeout_s=timeout_s,
+            default_reasoning_mode=default_reasoning_mode,
+        )
 
     @property
     def provider_id(self) -> str:
@@ -262,10 +310,16 @@ class LocalLlamaProvider(_BaseOpenAIChatLLM):
 
     def _extra_payload(self, request: LLMRequest) -> dict[str, Any]:
         # Top-level only: llama-server ignores nested extra_body.
-        return {"chat_template_kwargs": {"enable_thinking": request.enable_thinking}}
+        if request.reasoning_mode is not None:
+            return reasoning_chat_template_kwargs(request.reasoning_mode)
+        if request.enable_thinking:
+            return {"chat_template_kwargs": {"enable_thinking": True}}
+        return reasoning_chat_template_kwargs(self._default_reasoning_mode)
 
 
 class OpenAICompatibleLLMProvider(_BaseOpenAIChatLLM):
+    _allow_strip_chat_template_kwargs: bool = True
+
     def __init__(
         self,
         base_url: str,
@@ -273,6 +327,7 @@ class OpenAICompatibleLLMProvider(_BaseOpenAIChatLLM):
         api_key: str = "",
         client: httpx.AsyncClient | None = None,
         timeout_s: float = 300.0,
+        default_reasoning_mode: ReasoningMode = "default",
     ) -> None:
         if not base_url.strip() or not model.strip():
             raise ProviderUnavailableError("openai_compatible requires non-empty base_url and model")
@@ -282,8 +337,15 @@ class OpenAICompatibleLLMProvider(_BaseOpenAIChatLLM):
             api_key=api_key,
             client=client,
             timeout_s=timeout_s,
+            default_reasoning_mode=default_reasoning_mode,
         )
 
     @property
     def provider_id(self) -> str:
         return "openai_compatible"
+
+    def _extra_payload(self, request: LLMRequest) -> dict[str, Any]:
+        if not self._chat_template_kwargs_supported:
+            return {}
+        mode = request.reasoning_mode if request.reasoning_mode is not None else self._default_reasoning_mode
+        return reasoning_chat_template_kwargs(mode)

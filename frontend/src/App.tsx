@@ -5,6 +5,7 @@ import { usePrepStore } from "./state/prepStore";
 import { useSessionStore } from "./state/sessionStore";
 import { PrepView } from "./components/PrepView";
 import { TutorView } from "./components/TutorView";
+import { SettingsPopover } from "./components/settings/SettingsPopover";
 import { WhiteboardSandbox } from "./dev/WhiteboardSandbox";
 
 function tabButtonStyle(active: boolean): CSSProperties {
@@ -136,6 +137,8 @@ export default function App() {
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <SettingsPopover onSaved={() => void refreshHealth()} />
+
           <button
             type="button"
             onClick={() => void refreshHealth()}

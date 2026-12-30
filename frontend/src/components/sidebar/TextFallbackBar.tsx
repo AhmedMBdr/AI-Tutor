@@ -5,14 +5,16 @@ import { useSessionStore } from "../../state/sessionStore";
 export function TextFallbackBar() {
   const [inputText, setInputText] = useState("");
   const wsConnected = useSessionStore((s) => s.wsConnected);
+  const quizSubmitting = useSessionStore((s) => Boolean(s.quiz?.submitting));
   const interruptAndSendText = useSessionStore((s) => s.interruptAndSendText);
 
-  const canSend = wsConnected && Boolean(inputText.trim());
+  const inputDisabled = !wsConnected || quizSubmitting;
+  const canSend = !inputDisabled && Boolean(inputText.trim());
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = inputText.trim();
-    if (!trimmed || !wsConnected) {
+    if (!trimmed || inputDisabled) {
       return;
     }
     interruptAndSendText(trimmed);
@@ -36,7 +38,7 @@ export function TextFallbackBar() {
         placeholder='Ask a question or say "I get it"...'
         value={inputText}
         onChange={(e) => setInputText(e.target.value)}
-        disabled={!wsConnected}
+        disabled={inputDisabled}
         style={{
           flex: 1,
           minWidth: 0,

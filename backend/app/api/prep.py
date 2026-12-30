@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 
 from app.api.system import SettingsStoreDep
 from app.config import SettingsStore
+from app.prep.background_vision import get_lecture_lock
 from app.prep.lesson_builder import PrepJobManager
 from app.prep.models import (
     AlignExamRequest,
@@ -181,57 +182,58 @@ def get_lecture_objective(
 
 
 @router.put("/lectures/{slug}/objectives/{objective_number}")
-def update_lecture_objective(
+async def update_lecture_objective(
     slug: str,
     objective_number: int,
     payload: ObjectiveUpdateRequest,
     store: SettingsStoreDep,
 ) -> ObjectiveChunk:
     vm = _get_vault_manager(store)
-    try:
-        existing = vm.read_objective(slug, objective_number)
-    except VaultPathEscapeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except VaultNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
     cleaned_title = payload.title.strip()
     if not cleaned_title:
         raise HTTPException(status_code=422, detail="Objective title cannot be empty.")
 
-    updated = sync_visual_sequence(
-        ObjectiveChunk(
-            number=existing.number,
-            slug=existing.slug,
-            title=cleaned_title,
-            source_pages=payload.source_pages,
-            why_it_matters=payload.why_it_matters,
-            intuition=payload.intuition,
-            prerequisites=payload.prerequisites,
-            concepts_md=payload.concepts_md,
-            worked_example=payload.worked_example,
-            code_and_equations=payload.code_and_equations,
-            diagram_refs=payload.diagram_refs,
-            visual_sequence=payload.visual_sequence,
-            teaching_steps=existing.teaching_steps,
-            misconceptions=payload.misconceptions,
-            exam_focus=existing.exam_focus,
-            quiz_prompt=payload.quiz_prompt,
-            quiz_rubric=payload.quiz_rubric,
-        )
-    )
-    token_count = estimate_tokens(render_objective_text_for_budget(updated))
-    if token_count > MAX_OBJECTIVE_TOKENS:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"Edited objective exceeds maximum token cap "
-                f"({token_count} > {MAX_OBJECTIVE_TOKENS})."
-            ),
-        )
+    async with get_lecture_lock(slug):
+        try:
+            existing = vm.read_objective(slug, objective_number)
+        except VaultPathEscapeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except VaultNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    final_obj = updated.model_copy(update={"token_count": token_count})
-    vm.write_objective(slug, final_obj)
+        updated = sync_visual_sequence(
+            ObjectiveChunk(
+                number=existing.number,
+                slug=existing.slug,
+                title=cleaned_title,
+                source_pages=payload.source_pages,
+                why_it_matters=payload.why_it_matters,
+                intuition=payload.intuition,
+                prerequisites=payload.prerequisites,
+                concepts_md=payload.concepts_md,
+                worked_example=payload.worked_example,
+                code_and_equations=payload.code_and_equations,
+                diagram_refs=payload.diagram_refs,
+                visual_sequence=payload.visual_sequence,
+                teaching_steps=existing.teaching_steps,
+                misconceptions=payload.misconceptions,
+                exam_focus=existing.exam_focus,
+                quiz_prompt=payload.quiz_prompt,
+                quiz_rubric=payload.quiz_rubric,
+            )
+        )
+        token_count = estimate_tokens(render_objective_text_for_budget(updated))
+        if token_count > MAX_OBJECTIVE_TOKENS:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Edited objective exceeds maximum token cap "
+                    f"({token_count} > {MAX_OBJECTIVE_TOKENS})."
+                ),
+            )
+
+        final_obj = updated.model_copy(update={"token_count": token_count})
+        vm.write_objective(slug, final_obj)
     return final_obj
 
 

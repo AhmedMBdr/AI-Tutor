@@ -19,8 +19,17 @@ from app.models.settings import (
     LlamaHealthStatus,
     VaultHealthStatus,
 )
-from app.providers.errors import ProviderUnavailableError, VisionUnavailableError
+from app.providers.errors import (
+    ModelNotInstalledError,
+    ProviderUnavailableError,
+    VisionUnavailableError,
+)
 from app.providers.registry import ProviderRegistry
+from app.providers.tts_kokoro import (
+    KOKORO_INT8_FILENAME,
+    KOKORO_VOICES_FILENAME,
+    resolve_kokoro_model_paths,
+)
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -83,6 +92,24 @@ def _check_tts(settings: AppSettings) -> dict[str, AssetStatus]:
     voices_dir = Path(settings.piper_voices_dir)
     en_voice = voices_dir / settings.providers.piper_voice_en
     ar_voice = voices_dir / settings.providers.piper_voice_ar
+    kokoro_dir = Path(settings.kokoro_models_dir)
+    try:
+        kokoro_onnx, _ = resolve_kokoro_model_paths(kokoro_dir)
+        kokoro_status = AssetStatus(
+            status="ready",
+            path=str(kokoro_onnx),
+            detail=(
+                "Kokoro-82M INT8 offline English TTS"
+                if kokoro_onnx.name == KOKORO_INT8_FILENAME
+                else "Kokoro-82M offline English TTS"
+            ),
+        )
+    except ModelNotInstalledError:
+        kokoro_status = AssetStatus(
+            status="not_downloaded",
+            path=str(kokoro_dir / KOKORO_INT8_FILENAME),
+            detail=f"Download {KOKORO_INT8_FILENAME} and {KOKORO_VOICES_FILENAME} into {kokoro_dir}",
+        )
     return {
         "en": AssetStatus(
             status="ready" if en_voice.is_file() else "missing",
@@ -94,9 +121,10 @@ def _check_tts(settings: AppSettings) -> dict[str, AssetStatus]:
             path=str(ar_voice),
             detail="" if ar_voice.is_file() else "Piper Arabic voice not found",
         ),
+        "kokoro_local": kokoro_status,
         "edge_tts": AssetStatus(
             status="available_online",
-            detail="Online fallback TTS",
+            detail="Online neural TTS (falls back to Kokoro/Piper offline)",
         ),
     }
 

@@ -711,3 +711,200 @@ def test_whiteboard_missing_canvas_with_vision_available_uses_empty_snapshot_pro
     assert "unavailable" not in res.prompt.lower()
     assert "empty" in res.prompt.lower() or "snapshot" in res.prompt.lower()
     assert len(vision.requests) == 0
+
+
+def test_vision_empty_content_triggers_verbal_fallback_not_silent_fail() -> None:
+    obj = _sample_objective(1)
+    item = QuizItem(
+        item_id="obj-01-wb-empty-resp",
+        format="whiteboard_draw",
+        source="default_whiteboard",
+        prompt="Draw the shell-to-kernel interaction.",
+        rubric=["Shows User -> Shell -> Kernel"],
+    )
+
+    for raw_text in ("", "   ", "<think>Exhausted thinking tokens with no final answer.</think>"):
+        vision = FakeVision([raw_text])
+        res = asyncio.run(
+            grade_quiz_submission(
+                item=item,
+                objective=obj,
+                language="en",
+                llm_provider=FakeLLM([]),
+                vision_provider=vision,
+                canvas_png_bytes=b"\x89PNG\r\n\x1a\nfake",
+            )
+        )
+        assert isinstance(res, NeedsVerbalFallback), f"Expected NeedsVerbalFallback for raw={raw_text!r}, got {res!r}"
+        assert res.item_id == item.item_id
+        assert "empty" in res.reason.lower()
+
+
+def test_student_elements_summary_preserves_spatial_coords_and_ar_eg_feedback_localized(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+    from app.session.quiz_grader import _summarize_student_elements
+
+    elements = [
+        {
+            "id": "rect-1",
+            "type": "rectangle",
+            "text": "VPN",
+            "x": 120.4,
+            "y": 45.7,
+            "width": 160.2,
+            "height": 64.9,
+            "customData": {"semanticId": "vpn_box", "label": "VPN"},
+        }
+    ]
+    parsed = json.loads(_summarize_student_elements(elements))
+    assert len(parsed) == 1
+    assert parsed[0]["id"] == "rect-1"
+    for key in ("x", "y", "width", "height"):
+        assert key in parsed[0], f"Missing spatial coordinate {key!r} in summary: {parsed[0]}"
+        assert isinstance(parsed[0][key], (int, float))
+
+    obj = _sample_objective(1)
+    item = _sample_mcq_item(correct_answer="A")
+
+    # Correct MCQ in ar-EG must return Arabic feedback (not hardcoded English "Correct!").
+    ar_pass = asyncio.run(
+        grade_quiz_submission(
+            item=item,
+            objective=obj,
+            language="ar-EG",
+            llm_provider=FakeLLM([]),
+            vision_provider=None,
+            selected_option="A",
+        )
+    )
+    assert isinstance(ar_pass, QuizGradeResult)
+    assert ar_pass.passed is True
+    assert "Correct!" not in ar_pass.feedback
+    assert any("\u0600" <= ch <= "\u06ff" for ch in ar_pass.feedback)
+
+    # Wrong MCQ fallback in ar-EG must localize feedback AND log warning on LLM explain error.
+    with caplog.at_level(logging.WARNING, logger="app.session.quiz_grader"):
+        ar_miss = asyncio.run(
+            grade_quiz_submission(
+                item=item,
+                objective=obj,
+                language="ar-EG",
+                llm_provider=FakeLLM([ProviderUnavailableError("llm timeout")]),
+                vision_provider=None,
+                selected_option="B",
+            )
+        )
+    assert isinstance(ar_miss, QuizGradeResult)
+    assert ar_miss.passed is False
+    assert "Not quite" not in ar_miss.feedback
+    assert any("\u0600" <= ch <= "\u06ff" for ch in ar_miss.feedback)
+    assert any("llm timeout" in rec.getMessage() for rec in caplog.records)
+
+    # cancel_event must be accepted by grade_quiz_submission and passed to llm.complete.
+    received_events: list[asyncio.Event | None] = []
+
+    class _RecordingLLM(FakeLLM):
+        async def complete(
+            self, request: LLMRequest, cancel_event: asyncio.Event | None = None
+        ) -> LLMResponse:
+            received_events.append(cancel_event)
+            return await super().complete(request, cancel_event=cancel_event)
+
+    cancel_ev = asyncio.Event()
+    llm_rec = _RecordingLLM(
+        [
+            json.dumps(
+                {
+                    "passed": True,
+                    "feedback": "Good.",
+                    "mistake_notes": [],
+                    "answering_style_notes": "Clear",
+                }
+            )
+        ]
+    )
+    short_item = QuizItem(
+        item_id="obj-01-sa-cancel",
+        format="short_answer",
+        source="exam_style_generated",
+        prompt="What does the shell do?",
+        rubric=["Command interpreter"],
+    )
+    sa_res = asyncio.run(
+        grade_quiz_submission(
+            item=short_item,
+            objective=obj,
+            language="en",
+            llm_provider=llm_rec,
+            vision_provider=None,
+            text_answer="It interprets commands.",
+            cancel_event=cancel_ev,
+        )
+    )
+    assert isinstance(sa_res, QuizGradeResult)
+    assert received_events == [cancel_ev]
+
+
+def test_live_quiz_grading_forces_reasoning_mode_off() -> None:
+    obj = _sample_objective()
+    llm = FakeLLM(
+        [
+            json.dumps(
+                {
+                    "passed": True,
+                    "feedback": "Accurate summary.",
+                    "mistake_notes": [],
+                    "answering_style_notes": "Concise",
+                }
+            ),
+            json.dumps(
+                {
+                    "explanation": "Option A is the command interpreter.",
+                    "answering_style_notes": "Confused kernel and shell.",
+                }
+            ),
+        ]
+    )
+    short_item = QuizItem(
+        item_id="obj-01-sa-reason",
+        format="short_answer",
+        source="exam_style_generated",
+        prompt="What is the shell's role?",
+        rubric=["Command interpreter"],
+    )
+    mcq_item = QuizItem(
+        item_id="obj-01-mcq-reason",
+        format="mcq",
+        source="exam_matched",
+        prompt="Which component interprets user commands?",
+        options=[ExamOption(label="A", text="Shell"), ExamOption(label="B", text="MMU")],
+        correct_answer="A",
+    )
+
+    sa_res = asyncio.run(
+        grade_quiz_submission(
+            item=short_item,
+            objective=obj,
+            language="en",
+            llm_provider=llm,
+            vision_provider=None,
+            text_answer="The shell interprets user commands.",
+        )
+    )
+    mcq_res = asyncio.run(
+        grade_quiz_submission(
+            item=mcq_item,
+            objective=obj,
+            language="en",
+            llm_provider=llm,
+            vision_provider=None,
+            selected_option="B",
+        )
+    )
+    assert isinstance(sa_res, QuizGradeResult) and sa_res.passed is True
+    assert isinstance(mcq_res, QuizGradeResult) and mcq_res.passed is False
+    assert len(llm.requests) == 2
+    assert all(req.reasoning_mode == "off" for req in llm.requests)
+    assert all(req.enable_thinking is False for req in llm.requests)

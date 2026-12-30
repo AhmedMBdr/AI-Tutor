@@ -4,6 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.models.session import SessionMode
 from app.vault.exam_models import AlignmentMode, QuizItem
 from app.vault.exam_store import ExamVaultStore
 from app.vault.manager import VaultManager
@@ -47,6 +48,7 @@ class ActiveQuizState(BaseModel):
     exam_slug: str | None = None
     exam_title: str = ""
     alignment_mode: AlignmentMode = "none"
+    prior_mode: SessionMode = "main"
 
 
 def _default_whiteboard_item(objective: ObjectiveChunk) -> QuizItem:
@@ -87,6 +89,7 @@ class QuizManager:
         *,
         lesson_board_filename: str | None,
         format_override: Literal["whiteboard_draw"] | None = None,
+        prior_mode: SessionMode = "main",
     ) -> ActiveQuizState:
         alignment = self._store.read_lecture_exam_alignment(self._lecture_slug)
         items: list[QuizItem] = []
@@ -104,6 +107,7 @@ class QuizManager:
             exam_slug=alignment.exam_slug if alignment is not None else None,
             exam_title=alignment.exam_title if alignment is not None else "",
             alignment_mode=alignment.alignment_mode if alignment is not None else "none",
+            prior_mode=prior_mode,
         )
         return self._active
 
@@ -182,6 +186,8 @@ class QuizManager:
                 "exam_slug": None,
                 "exam_title": "",
                 "alignment_mode": "none",
+                "all_passed": False,
+                "prior_mode": None,
             }
         return {
             "objective_number": state.objective_number,
@@ -196,4 +202,6 @@ class QuizManager:
             "exam_slug": state.exam_slug,
             "exam_title": state.exam_title,
             "alignment_mode": state.alignment_mode,
+            "all_passed": bool(state.items) and len(state.passed_items) >= len(state.items),
+            "prior_mode": state.prior_mode,
         }

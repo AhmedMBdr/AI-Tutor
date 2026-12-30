@@ -53,8 +53,8 @@ def test_live_system_prompt_budget_and_rules() -> None:
     en_prompt = build_live_system_prompt("en")
     ar_prompt = build_live_system_prompt("ar-EG")
 
-    assert estimate_tokens(en_prompt) <= 730
-    assert estimate_tokens(ar_prompt) <= 730
+    assert estimate_tokens(en_prompt) <= 780
+    assert estimate_tokens(ar_prompt) <= 780
     assert "Explain WHY before HOW" in en_prompt
     assert "Explain WHY before HOW" in ar_prompt
     assert "LANGUAGE: Speak clear, simple English in speech_text." in en_prompt
@@ -71,7 +71,7 @@ def test_live_prompt_lists_every_dsl_action() -> None:
         and isinstance(defn["properties"].get("type"), dict)
         and "const" in defn["properties"]["type"]
     }
-    assert len(action_types) == 8
+    assert len(action_types) == 10
 
     lines = load_prompt("live_system").splitlines()
     actions_heading_idx = lines.index("ACTIONS")

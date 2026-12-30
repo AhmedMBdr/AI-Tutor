@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, BookOpen } from "lucide-react";
+import { AlertTriangle, BookOpen, Loader2 } from "lucide-react";
 import { fetchSettings, saveSettings } from "../api/system";
 import { useExamStore } from "../state/examStore";
 import { usePrepStore } from "../state/prepStore";
@@ -177,6 +177,27 @@ export function PrepView() {
                   {selectedLecture.index.source_filename} · {selectedLecture.objectives.length}{" "}
                   objective{selectedLecture.objectives.length === 1 ? "" : "s"}
                 </div>
+                {(selectedLecture.index.vision_status === "pending" ||
+                  selectedLecture.index.vision_status === "running") && (
+                  <div
+                    role="status"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      marginTop: "6px",
+                      padding: "3px 9px",
+                      borderRadius: "999px",
+                      fontSize: "11.5px",
+                      border: "1px solid var(--accent-main)",
+                      backgroundColor: "rgba(79, 140, 255, 0.12)",
+                      color: "var(--accent-main)",
+                    }}
+                  >
+                    <Loader2 size={12} />
+                    <span>Enriching diagrams in background...</span>
+                  </div>
+                )}
               </div>
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                 <button
