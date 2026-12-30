@@ -92,14 +92,29 @@ function scheduleVisionRefresh(slug: string, set: SetPrepState, get: GetPrepStat
       if (controller.signal.aborted || gen !== visionSlot.generation) return;
       if (get().selectedLecture?.index.slug !== slug) return;
 
-      set((state) => ({
-        selectedLecture: detail,
-        lectures: state.lectures.map((lec) =>
-          lec.slug === slug
-            ? { ...lec, vision_status: detail.index.vision_status, warnings: detail.index.warnings }
-            : lec,
-        ),
-      }));
+      set((state) => {
+        const nextVision = detail.index.vision_status;
+        const nextUpload =
+          state.activeUploadJob?.lecture_slug === slug && nextVision
+            ? {
+                ...state.activeUploadJob,
+                vision_status: nextVision,
+                warnings: Array.from(
+                  new Set([...state.activeUploadJob.warnings, ...detail.index.warnings]),
+                ),
+              }
+            : state.activeUploadJob;
+        return {
+          selectedLecture: detail,
+          lectures: state.lectures.map((lec) =>
+            lec.slug === slug
+              ? { ...lec, vision_status: nextVision, warnings: detail.index.warnings }
+              : lec,
+          ),
+          activeUploadJob: nextUpload,
+          activeJob: nextUpload ?? state.activeAlignJob,
+        };
+      });
 
       if (isVisionActive(detail)) {
         visionSlot.timer = setTimeout(() => {
@@ -276,13 +291,18 @@ export const usePrepStore = create<PrepState>((set, get) => ({
 
   selectLecture: async (slug) => {
     clearPollSlot(visionSlot);
+    const gen = visionSlot.generation;
+    const controller = new AbortController();
+    visionSlot.abort = controller;
     try {
-      const detail = await fetchLectureDetail(slug);
+      const detail = await fetchLectureDetail(slug, controller.signal);
+      if (controller.signal.aborted || gen !== visionSlot.generation) return;
       set({ selectedLecture: detail, error: null });
       if (isVisionActive(detail)) {
         scheduleVisionRefresh(slug, set, get);
       }
     } catch (err) {
+      if (controller.signal.aborted || gen !== visionSlot.generation) return;
       const message = err instanceof Error ? err.message : "Failed to load lecture";
       set({ error: message });
     }
@@ -345,9 +365,7 @@ export const usePrepStore = create<PrepState>((set, get) => ({
   saveObjectiveEdit: async (slug, objectiveNumber, payload) => {
     const updated = await updateObjective(slug, objectiveNumber, payload);
     set((state) => {
-      if (!state.selectedLecture || state.selectedLecture.index.slug !== slug) {
-        return state;
-      }
+      if (!state.selectedLecture || state.selectedLecture.index.slug !== slug) return state;
       return {
         selectedLecture: {
           ...state.selectedLecture,
@@ -356,15 +374,10 @@ export const usePrepStore = create<PrepState>((set, get) => ({
           ),
           index: {
             ...state.selectedLecture.index,
-            objectives: state.selectedLecture.index.objectives.map((summary) =>
-              summary.number === objectiveNumber
-                ? {
-                    ...summary,
-                    title: updated.title,
-                    token_count: updated.token_count,
-                    source_pages: updated.source_pages,
-                  }
-                : summary,
+            objectives: state.selectedLecture.index.objectives.map((s) =>
+              s.number === objectiveNumber
+                ? { ...s, title: updated.title, token_count: updated.token_count, source_pages: updated.source_pages }
+                : s,
             ),
           },
         },

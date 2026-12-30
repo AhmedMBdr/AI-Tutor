@@ -208,4 +208,119 @@ describe("prepStore", () => {
     expect(usePrepStore.getState().selectedLecture?.index.vision_status).toBe("running");
     expect(usePrepStore.getState().activeUploadJob).toBeNull();
   });
+
+  it("updates activeUploadJob.vision_status and stops polling when background vision completes", async () => {
+    vi.useFakeTimers();
+
+    let detailFetches = 0;
+    const doneDetail: LectureDetail = {
+      ...baseLectureDetail,
+      index: {
+        ...baseLectureDetail.index,
+        vision_status: "done",
+        warnings: ["Grounded with note"],
+      },
+      diagrams: [
+        {
+          ...baseLectureDetail.diagrams[0]!,
+          status: "grounded",
+          summary: "Page table diagram summary",
+          skip_reason: "",
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/prep/upload" && method === "POST") {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              job_id: "upload-bg-1",
+              stage: "ready",
+              progress: 1.0,
+              source_filename: "vm.pdf",
+              lecture_slug: "virtual-memory",
+              warnings: ["Initial warning"],
+              error: null,
+              ocr_engine_used: "pymupdf_fast",
+              peak_rss_mb: 100,
+              vision_status: "pending",
+            } satisfies PrepJobStatus,
+            202,
+          ),
+        );
+      }
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([baseLectureSummary]));
+      }
+      if (url === "/api/lectures/virtual-memory" && method === "GET") {
+        detailFetches += 1;
+        return Promise.resolve(jsonResponse(detailFetches === 1 ? baseLectureDetail : doneDetail));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    const pdf = new File(["%PDF-1.4"], "vm.pdf", { type: "application/pdf" });
+    await usePrepStore.getState().startUpload(pdf, {
+      ocrMode: "standard",
+      visionMode: "auto",
+    });
+
+    expect(usePrepStore.getState().activeUploadJob?.vision_status).toBe("pending");
+    expect(usePrepStore.getState().selectedLecture?.index.vision_status).toBe("running");
+
+    // Advance past VISION_POLL_INTERVAL_MS (2500ms) so background vision refresh runs.
+    await vi.advanceTimersByTimeAsync(2600);
+
+    expect(detailFetches).toBe(2);
+    expect(usePrepStore.getState().selectedLecture?.index.vision_status).toBe("done");
+    expect(usePrepStore.getState().activeUploadJob?.vision_status).toBe("done");
+    expect(usePrepStore.getState().activeJob?.vision_status).toBe("done");
+    expect(usePrepStore.getState().activeUploadJob?.warnings).toContain("Grounded with note");
+
+    // Polling must have stopped after reaching terminal vision_status.
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(detailFetches).toBe(2);
+  });
+
+  it("ignores stale selectLecture response after stopPolling and does not leak vision polling timer", async () => {
+    vi.useFakeTimers();
+
+    let resolveDetail!: (res: Response) => void;
+    const pendingDetail = new Promise<Response>((resolve) => {
+      resolveDetail = resolve;
+    });
+    let detailFetches = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/lectures/virtual-memory" && method === "GET") {
+        detailFetches += 1;
+        if (detailFetches === 1) {
+          return pendingDetail;
+        }
+        return Promise.resolve(jsonResponse(baseLectureDetail));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    usePrepStore.setState({ selectedLecture: null });
+    const selectPromise = usePrepStore.getState().selectLecture("virtual-memory");
+
+    // Unmount / stopPolling before fetchLectureDetail resolves.
+    usePrepStore.getState().stopPolling();
+
+    resolveDetail(jsonResponse(baseLectureDetail));
+    await selectPromise;
+
+    expect(usePrepStore.getState().selectedLecture).toBeNull();
+
+    // No leaked visionSlot timer should fire later.
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(detailFetches).toBe(1);
+  });
 });
