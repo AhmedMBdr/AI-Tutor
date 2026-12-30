@@ -77,6 +77,7 @@ class SessionHandoffMeta(BaseModel):
     board_summary: str = ""
     compressed_summary: str = ""
     token_count: int = 0
+    prior_session_ids: list[str] = Field(default_factory=list)
     created_at: str = Field(default_factory=_utc_now_iso)
 
 
@@ -110,6 +111,7 @@ class SessionStateSnapshot(BaseModel):
     last_prompt_tokens: int = 0
     last_handoff_filename: str | None = None
     last_board_filename: str | None = None
+    prior_session_ids: list[str] = Field(default_factory=list)
     active_quiz_item_id: str | None = None
     restored_board_scene: dict[str, Any] | None = None
     objectives: list[ObjectiveSummary] = Field(default_factory=list)

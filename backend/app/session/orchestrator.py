@@ -89,6 +89,7 @@ class SessionOrchestrator:
         board_summary: str = "",
         last_handoff_filename: str | None = None,
         last_board_filename: str | None = None,
+        prior_session_ids: list[str] | None = None,
         restored_board_scene: dict[str, Any] | None = None,
         log_start_event: bool = True,
     ) -> None:
@@ -118,6 +119,7 @@ class SessionOrchestrator:
         self.last_prompt_tokens: int = 0
         self.last_handoff_filename: str | None = last_handoff_filename
         self.last_board_filename: str | None = last_board_filename
+        self.prior_session_ids: list[str] = list(dict.fromkeys(prior_session_ids or []))
         self.restored_board_scene: dict[str, Any] | None = restored_board_scene
         self.quiz_manager = QuizManager(vault, lecture.index.slug)
         self._handoff_seq: int = 0
@@ -195,6 +197,7 @@ class SessionOrchestrator:
             last_prompt_tokens=self.last_prompt_tokens,
             last_handoff_filename=self.last_handoff_filename,
             last_board_filename=self.last_board_filename,
+            prior_session_ids=list(self.prior_session_ids),
             active_quiz_item_id=(q.item_id if self.mode == "quiz" and (q := self.quiz_manager.current_item()) else None),
             restored_board_scene=self.restored_board_scene,
             objectives=list(self.lecture.index.objectives),
@@ -248,6 +251,7 @@ class SessionOrchestrator:
             board_summary=self.board_summary,
             compressed_summary=self.compressed_summary,
             token_count=token_count,
+            prior_session_ids=list(self.prior_session_ids),
         )
         body_lines = [
             f"# Session Handoff — {self.lecture.index.title}",
@@ -623,6 +627,11 @@ class SessionRegistry:
             board_summary=meta.board_summary,
             last_handoff_filename=handoff_filename,
             last_board_filename=meta.board_filename,
+            prior_session_ids=(
+                [*meta.prior_session_ids, meta.session_id]
+                if meta.reason == "language_switch"
+                else []
+            ),
             restored_board_scene=restored_scene,
         )
         self._sessions[orchestrator.session_id] = orchestrator
