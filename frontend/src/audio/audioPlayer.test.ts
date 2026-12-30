@@ -12,6 +12,7 @@ interface FakeAudioController {
   pauseMock: ReturnType<typeof vi.fn>;
   triggerEnded: () => void;
   triggerError: () => void;
+  triggerLoadedMetadata: (duration: number) => void;
 }
 
 function createFakeAudioHarness(opts: { rejectPlay?: boolean; duration?: number } = {}) {
@@ -36,6 +37,7 @@ function createFakeAudioHarness(opts: { rejectPlay?: boolean; duration?: number 
 
   const createAudio = vi.fn((src: string): AudioLike => {
     let paused = true;
+    let duration: number | undefined = opts.duration;
     const pauseMock = vi.fn(() => {
       paused = true;
     });
@@ -50,12 +52,15 @@ function createFakeAudioHarness(opts: { rejectPlay?: boolean; duration?: number 
       src,
       playbackRate: 1,
       currentTime: 0,
-      ...(opts.duration !== undefined ? { duration: opts.duration } : {}),
+      get duration() {
+        return duration;
+      },
       get paused() {
         return paused;
       },
       onended: null,
       onerror: null,
+      onloadedmetadata: null,
       play: playMock,
       pause: pauseMock,
     };
@@ -71,6 +76,10 @@ function createFakeAudioHarness(opts: { rejectPlay?: boolean; duration?: number 
       triggerError: () => {
         paused = true;
         audio.onerror?.();
+      },
+      triggerLoadedMetadata: (nextDuration: number) => {
+        duration = nextDuration;
+        audio.onloadedmetadata?.();
       },
     });
     return audio;
@@ -489,5 +498,70 @@ describe("TutorAudioPlayer", () => {
     expect(replayText).toBe("LESSON-AUDIO");
     harness.created[2]!.triggerEnded();
     await replayPromise;
+  });
+
+  it("test_watchdog_rearms_on_loadedmetadata_for_long_clips_with_initial_nan_duration", async () => {
+    vi.useFakeTimers();
+    const harness = createFakeAudioHarness({ duration: Number.NaN });
+    const player = new TutorAudioPlayer({
+      createAudio: harness.createAudio,
+      urlApi: harness.urlApi,
+    });
+
+    let settled = false;
+    const p = player
+      .playEphemeralAudio({
+        audioB64: toBase64("LONG-QUIZ-FEEDBACK"),
+        mediaType: "audio/wav",
+        fallbackText: "",
+      })
+      .then(() => {
+        settled = true;
+      });
+    await flushMicrotasks();
+    expect(harness.created).toHaveLength(1);
+
+    // Real browser reports duration asynchronously via loadedmetadata (8s clip).
+    harness.created[0]!.triggerLoadedMetadata(8.0);
+
+    // Past the 4s fallback cutoff, audio must still be playing and NOT cut off.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(settled).toBe(false);
+    expect(harness.created[0]!.pauseMock).not.toHaveBeenCalled();
+
+    // Watchdog fires after 8s + 1.5s margin (9.5s total).
+    await vi.advanceTimersByTimeAsync(5000);
+    await p;
+    expect(settled).toBe(true);
+  });
+
+  it("test_overlapping_play_ephemeral_audio_does_not_orphan_newer_audio", async () => {
+    const harness = createFakeAudioHarness();
+    const player = new TutorAudioPlayer({
+      createAudio: harness.createAudio,
+      urlApi: harness.urlApi,
+    });
+
+    const p1 = player.playEphemeralAudio({
+      audioB64: toBase64("EPHEMERAL-1"),
+      mediaType: "audio/wav",
+    });
+    const p2 = player.playEphemeralAudio({
+      audioB64: toBase64("EPHEMERAL-2"),
+      mediaType: "audio/wav",
+    });
+    await flushMicrotasks();
+    await p1;
+
+    expect(harness.created).toHaveLength(2);
+    // Audio #2 must remain tracked: setMuted/setPlaybackRate/stopAll must still affect it.
+    player.setMuted(true);
+    expect(harness.created[1]!.audio.muted).toBe(true);
+    player.setPlaybackRate(1.5);
+    expect(harness.created[1]!.audio.playbackRate).toBe(1.5);
+
+    player.stopAll();
+    await p2;
+    expect(harness.created[1]!.pauseMock).toHaveBeenCalled();
   });
 });

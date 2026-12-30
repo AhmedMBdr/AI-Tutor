@@ -87,6 +87,7 @@ export function createWsClient(
       }
       rt.ws = null;
       rt.cancelFence += 1;
+      rt.activeDrainId += 1;
       rt.workQueue = [];
       rt.turnDonePending = null;
       rt.pendingAutoNextBeat = false;

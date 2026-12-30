@@ -483,4 +483,89 @@ describe("BeatQueue, Monotonic Turn Guards, WS Close & Quiz Stabilization", () =
       student_elements: studentEls,
     });
   });
+
+  it("test_barge_in_during_suspended_apply_actions_drains_fast_next_turn_without_stalling", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const engine = new WhiteboardLayoutEngine();
+    const audioPlayer = createFakeAudioPlayer();
+    const board = createMockBoard([]);
+
+    const origApply = engine.applyActions.bind(engine);
+    let releaseFirstApply!: () => void;
+    let callCount = 0;
+    vi.spyOn(engine, "applyActions").mockImplementation(async (actions) => {
+      callCount += 1;
+      const res = await origApply(actions);
+      if (callCount === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstApply = resolve;
+        });
+      }
+      return res;
+    });
+
+    const useStore = createSessionStore({
+      engine,
+      audioPlayer,
+      createWebSocket: () => {
+        const ws = new FakeWebSocket();
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () => makeSnapshot()),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot()),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    useStore.getState().attachBoard(board);
+    await useStore.getState().startNewSession("os-paging", "en");
+    const ws = sockets[0]!;
+    ws.triggerOpen();
+
+    // Turn 1 starts and suspends inside async engine.applyActions.
+    ws.receive({ type: "TURN_STARTED", turn_id: "t1", turn_seq: 1 } as ServerWsMessage);
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t1",
+      turn_seq: 1,
+      beat_id: "b1",
+      beat: {
+        beat_id: "b1",
+        speech_text: "Slow beat",
+        actions: [{ type: "add_node", id: "slow_box", kind: "box", label: "Slow", zone: "left" }],
+        pause_ms: 0,
+      },
+    } as ServerWsMessage);
+    await flushAsync();
+
+    // User barges in BEFORE t1's applyActions resolves.
+    useStore.getState().interruptAndSendText("Explain TLB instead");
+
+    // Fast Turn 2 arrives while t1's drainWorkQueue is STILL suspended in applyActions.
+    ws.receive({ type: "TURN_STARTED", turn_id: "t2", turn_seq: 2 } as ServerWsMessage);
+    ws.receive({
+      type: "BEAT_ACTIONS",
+      turn_id: "t2",
+      turn_seq: 2,
+      beat_id: "b2",
+      beat: {
+        beat_id: "b2",
+        speech_text: "Fast TLB beat",
+        actions: [{ type: "add_node", id: "tlb_box", kind: "box", label: "TLB", zone: "center" }],
+        pause_ms: 0,
+      },
+    } as ServerWsMessage);
+
+    // Now t1's applyActions finishes -> must unwind, roll back slow_box, release lock, AND drain t2's b2!
+    releaseFirstApply();
+    await flushAsync();
+
+    expect(engine.getNodes().map((n) => n.semanticId)).toEqual(["tlb_box"]);
+    expect(audioPlayer.playBeatSpeech).toHaveBeenCalledWith("b2", "Fast TLB beat", 0, "t2");
+  });
 });

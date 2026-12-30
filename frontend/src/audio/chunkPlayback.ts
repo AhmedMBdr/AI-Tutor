@@ -9,6 +9,7 @@ export interface AudioLike {
   readonly paused?: boolean;
   onended: ((ev?: unknown) => void) | null;
   onerror: ((ev?: unknown) => void) | null;
+  onloadedmetadata?: (() => void) | null;
   play(): Promise<void>;
   pause(): void;
 }
@@ -35,18 +36,15 @@ export function estimateReadingDurationMs(text: string, rate = 1): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
   const words = trimmed.split(/\s+/).length;
-  const safeRate = rate > 0 ? rate : 1;
-  const baseMs = Math.max(
-    MIN_READING_MS,
-    Math.min(MAX_READING_MS, Math.round((words / DEFAULT_WORDS_PER_SECOND) * 1000)),
-  );
-  return Math.max(100, Math.round(baseMs / safeRate));
+  const baseMs = Math.max(MIN_READING_MS, Math.min(MAX_READING_MS, Math.round((words / DEFAULT_WORDS_PER_SECOND) * 1000)));
+  return Math.max(100, Math.round(baseMs / (rate > 0 ? rate : 1)));
 }
 
 export function stopAudioElement(audio: AudioLike | null, resetTime: boolean): void {
   if (!audio) return;
   audio.onended = null;
   audio.onerror = null;
+  audio.onloadedmetadata = null;
   audio.pause();
   if (resetTime) try { audio.currentTime = 0; } catch { /* ignore */ }
 }
@@ -70,7 +68,8 @@ export function computeWatchdogMs(
 ): number {
   const safeRate = playbackRate > 0 ? playbackRate : 1;
   if (typeof audio.duration === "number" && Number.isFinite(audio.duration) && audio.duration > 0) {
-    return Math.ceil((audio.duration / safeRate) * 1000) + WATCHDOG_MARGIN_MS;
+    const remaining = Math.max(0, audio.duration - (audio.currentTime || 0));
+    return Math.ceil((remaining / safeRate) * 1000) + WATCHDOG_MARGIN_MS;
   }
   return Math.max(MIN_FALLBACK_WATCHDOG_MS, fallbackReadingMs + WATCHDOG_MARGIN_MS);
 }
@@ -85,17 +84,17 @@ export interface PlayChunkParams {
   activeBlobUrls: Set<string>;
   timers?: PauseableTimerPool;
   registerAbort: (onAbort: () => void) => () => void;
-  onActiveAudio: (audio: AudioLike | null, onFail: (() => void) | null) => void;
+  setActiveAudio: (audio: AudioLike, onFail: () => void) => void;
+  clearActiveAudio: (audio: AudioLike) => void;
 }
 
 export async function playChunkWithWatchdog(params: PlayChunkParams): Promise<ChunkPlayOutcome> {
   const {
-    chunk, playbackRate, muted, fallbackReadingMs,
-    createAudio, urlApi, activeBlobUrls, timers, registerAbort, onActiveAudio,
+    chunk, playbackRate, muted, fallbackReadingMs, createAudio, urlApi,
+    activeBlobUrls, timers, registerAbort, setActiveAudio, clearActiveAudio,
   } = params;
 
-  const blob = new Blob([chunk.bytes], { type: chunk.mediaType });
-  const url = urlApi.createObjectURL(blob);
+  const url = urlApi.createObjectURL(new Blob([chunk.bytes], { type: chunk.mediaType }));
   activeBlobUrls.add(url);
 
   let audio: AudioLike | null = null;
@@ -122,33 +121,38 @@ export async function playChunkWithWatchdog(params: PlayChunkParams): Promise<Ch
         settled = true;
         clearWatchdog();
         unregisterAbort();
-        onActiveAudio(null, null);
         if (audio) {
+          clearActiveAudio(audio);
           audio.onended = null;
           audio.onerror = null;
-          if (stopElement) {
-            try { audio.pause(); } catch { /* ignore cleanup error */ }
-          }
+          audio.onloadedmetadata = null;
+          if (stopElement) try { audio.pause(); } catch { /* ignore */ }
         }
         resolve(outcome);
       };
 
+      const armWatchdog = (ms: number) => {
+        clearWatchdog();
+        if (timers) watchdogHandle = timers.schedule(ms, () => finish("ok", true), () => finish("aborted", true));
+        else rawTimeoutId = setTimeout(() => finish("ok", true), ms);
+      };
+
       unregisterAbort = registerAbort(() => finish("aborted", true));
-      onActiveAudio(audio, () => finish("error", true));
+      setActiveAudio(audio!, () => finish("error", true));
+      armWatchdog(computeWatchdogMs(audio!, playbackRate, fallbackReadingMs));
 
-      const watchdogMs = computeWatchdogMs(audio!, playbackRate, fallbackReadingMs);
-      if (timers) {
-        watchdogHandle = timers.schedule(watchdogMs, () => finish("ok", true), () => finish("aborted", true));
-      } else {
-        rawTimeoutId = setTimeout(() => finish("ok", true), watchdogMs);
-      }
-
+      audio!.onloadedmetadata = () => {
+        if (settled || !audio) return;
+        if (typeof audio.duration === "number" && Number.isFinite(audio.duration) && audio.duration > 0) {
+          armWatchdog(computeWatchdogMs(audio, playbackRate, fallbackReadingMs));
+        }
+      };
       audio!.onended = () => finish("ok");
       audio!.onerror = () => finish("error");
       void audio!.play().catch(() => finish("error"));
     });
   } finally {
-    onActiveAudio(null, null);
+    if (audio) clearActiveAudio(audio);
     if (activeBlobUrls.delete(url)) urlApi.revokeObjectURL(url);
   }
 }

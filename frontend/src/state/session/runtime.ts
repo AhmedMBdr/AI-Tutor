@@ -36,6 +36,7 @@ export interface SessionRuntime {
   trackSeq: number;
   minAcceptedTurnSeq: number;
   lastSeenTurnSeq: number;
+  activeDrainId: number;
   draining: boolean;
   workQueue: WorkItem[];
   cancelledTurnIds: Set<string>;
@@ -87,6 +88,7 @@ export function createSessionRuntime(): SessionRuntime {
     trackSeq: 0,
     minAcceptedTurnSeq: 0,
     lastSeenTurnSeq: 0,
+    activeDrainId: 0,
     draining: false,
     workQueue: [],
     cancelledTurnIds: new Set<string>(),

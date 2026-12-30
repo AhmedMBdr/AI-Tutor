@@ -222,9 +222,15 @@ export class TutorAudioPlayer {
           this.abortCallbacks.add(cb);
           return () => this.abortCallbacks.delete(cb);
         },
-        onActiveAudio: (audio, onFail) => {
+        setActiveAudio: (audio, onFail) => {
           this.activeAudio = audio;
           this.activeAudioFail = onFail;
+        },
+        clearActiveAudio: (audio) => {
+          if (this.activeAudio === audio) {
+            this.activeAudio = null;
+            this.activeAudioFail = null;
+          }
         },
       });
     };
@@ -250,7 +256,8 @@ export class TutorAudioPlayer {
         this.ephemeralAbort = cb;
         return () => { if (this.ephemeralAbort === cb) this.ephemeralAbort = null; };
       },
-      onActiveAudio: (audio) => { this.ephemeralAudio = audio; },
+      setActiveAudio: (audio) => { this.ephemeralAudio = audio; },
+      clearActiveAudio: (audio) => { if (this.ephemeralAudio === audio) this.ephemeralAudio = null; },
     });
   }
 

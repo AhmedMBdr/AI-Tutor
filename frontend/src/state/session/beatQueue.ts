@@ -100,6 +100,7 @@ export function createBeatQueue(
       return;
     }
     rt.draining = true;
+    const myDrainId = ++rt.activeDrainId;
     const myFence = rt.cancelFence;
 
     try {
@@ -253,7 +254,14 @@ export function createBeatQueue(
         }
       }
     } finally {
-      rt.draining = false;
+      if (rt.activeDrainId === myDrainId) {
+        rt.draining = false;
+      }
+    }
+
+    if (rt.workQueue.length > 0 && !rt.draining) {
+      void drainWorkQueue();
+      return;
     }
 
     if (myFence === rt.cancelFence) {
