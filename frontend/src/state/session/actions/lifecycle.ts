@@ -172,6 +172,14 @@ export function createLifecycleActions(
 
     endSession: async (): Promise<EndedSessionInfo | null> => {
       const before = get();
+      const wsOpen = Boolean(rt.ws && rt.ws.readyState === WS_OPEN);
+      if (
+        rt.pendingEndSessionResolve !== null ||
+        (!wsOpen && before.snapshot?.mode === "ended")
+      ) {
+        return null;
+      }
+
       const sessionId = before.sessionId ?? before.snapshot?.session_id ?? null;
       const lectureSlug = before.snapshot?.lecture_slug ?? null;
       const language: SessionLanguage = before.snapshot?.language ?? "en";
@@ -186,7 +194,7 @@ export function createLifecycleActions(
         set({ quiz: null });
       }
 
-      if (rt.ws && rt.ws.readyState === WS_OPEN) {
+      if (wsOpen) {
         await new Promise<void>((resolve) => {
           rt.pendingEndSessionResolve = resolve;
           sendWs({
@@ -196,23 +204,34 @@ export function createLifecycleActions(
           });
         });
       }
+      const lastHandoff = get().lastHandoff;
+      const currentHandoff =
+        sessionId && lastHandoff?.session_id === sessionId ? lastHandoff : null;
       const handoffFilename =
-        get().lastHandoff?.handoff_filename ??
+        currentHandoff?.handoff_filename ??
         get().snapshot?.last_handoff_filename ??
         null;
       const priorSessionIds =
         snapshotPriorIds.length > 0
           ? snapshotPriorIds
-          : [...(get().lastHandoff?.prior_session_ids ?? [])];
+          : [...(currentHandoff?.prior_session_ids ?? [])];
 
       closeActiveSocket();
-      set({
+      set((state) => ({
         wsConnected: false,
         activeVoiceCapture: null,
         latchedPointedElement: null,
         quiz: null,
         status: "idle",
-      });
+        snapshot: state.snapshot
+          ? {
+              ...state.snapshot,
+              mode: "ended",
+              last_handoff_filename:
+                handoffFilename ?? state.snapshot.last_handoff_filename,
+            }
+          : null,
+      }));
 
       if (!sessionId || !lectureSlug) {
         return null;

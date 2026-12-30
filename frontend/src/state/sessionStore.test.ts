@@ -2293,4 +2293,110 @@ describe("sessionStore", () => {
     expect(useStore.getState().quiz).toBeNull();
     expect(boardAdapter.setDrawingMode).toHaveBeenLastCalledWith(false);
   });
+
+  it("endSession() returns EndedSessionInfo, marks snapshot ended, guards concurrent/repeat calls, and ignores stale lastHandoff", async () => {
+    const sockets: MockWebSocket[] = [];
+    const useStore = createSessionStore({
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      api: {
+        createSession: vi.fn(async () =>
+          makeSnapshot({
+            session_id: "sess-b",
+            lecture_slug: "os-paging",
+            language: "ar-EG",
+            prior_session_ids: [],
+            last_handoff_filename: null,
+          }),
+        ),
+        resumeSession: vi.fn(),
+        listSessionHandoffs: vi.fn(async () => []),
+        fetchSession: vi.fn(async () => makeSnapshot()),
+        buildSessionWsUrl: (id) => `ws://localhost/ws/session/${id}`,
+        saveBoard: vi.fn(),
+      },
+    });
+
+    // Inactive store returns null.
+    expect(await useStore.getState().endSession()).toBeNull();
+
+    await useStore.getState().startNewSession("os-paging", "ar-EG");
+    const ws1 = sockets[0]!;
+    ws1.triggerOpen();
+
+    // Start endSession() and fire a concurrent duplicate call while HANDOFF_WRITTEN is in flight.
+    const firstEnd = useStore.getState().endSession();
+    const duplicateEnd = await useStore.getState().endSession();
+    expect(duplicateEnd).toBeNull();
+    expect(ws1.sent.filter((m) => m.type === "END_SESSION")).toHaveLength(1);
+
+    ws1.receive({
+      type: "HANDOFF_WRITTEN",
+      handoff: {
+        session_id: "sess-b",
+        lecture_slug: "os-paging",
+        lecture_title: "Operating Systems: Paging",
+        language: "ar-EG",
+        current_objective_index: 0,
+        current_objective_number: 1,
+        completed_objective_numbers: [1],
+        visual_step_index: 0,
+        mode: "ended",
+        reason: "session_end",
+        handoff_filename: "2026-12-30-os-paging-b.md",
+        board_filename: null,
+        active_canvas_ids: [],
+        board_summary: "",
+        compressed_summary: "",
+        token_count: 900,
+        created_at: "2026-12-30T20:00:00Z",
+        prior_session_ids: ["sess-a"],
+      },
+      switch_to_language: null,
+    });
+
+    const endedInfo = await firstEnd;
+    expect(endedInfo).toEqual({
+      sessionId: "sess-b",
+      lectureSlug: "os-paging",
+      handoffFilename: "2026-12-30-os-paging-b.md",
+      language: "ar-EG",
+      priorSessionIds: ["sess-a"],
+    });
+    expect(useStore.getState().wsConnected).toBe(false);
+    expect(useStore.getState().snapshot?.mode).toBe("ended");
+    expect(useStore.getState().snapshot?.last_handoff_filename).toBe(
+      "2026-12-30-os-paging-b.md",
+    );
+
+    // Calling endSession() again after session is already ended returns null.
+    expect(await useStore.getState().endSession()).toBeNull();
+
+    // Stale lastHandoff from sess-b must NOT leak when a new session (sess-c) ends without HANDOFF_WRITTEN.
+    useStore.setState({
+      sessionId: "sess-c",
+      wsConnected: false,
+      snapshot: makeSnapshot({
+        session_id: "sess-c",
+        lecture_slug: "os-paging",
+        language: "en",
+        mode: "main",
+        last_handoff_filename: null,
+        prior_session_ids: [],
+      }),
+    });
+
+    const staleSafeInfo = await useStore.getState().endSession();
+    expect(staleSafeInfo).toEqual({
+      sessionId: "sess-c",
+      lectureSlug: "os-paging",
+      handoffFilename: null,
+      language: "en",
+      priorSessionIds: [],
+    });
+    expect(useStore.getState().snapshot?.mode).toBe("ended");
+  });
 });
