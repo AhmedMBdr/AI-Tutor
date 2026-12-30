@@ -262,12 +262,18 @@ async def test_runner_hybrid_mixed_pdf_routes_only_scanned_pages_to_docling(
 ) -> None:
     pdf_path = tmp_path / "mixed.pdf"
     doc = pymupdf.open()
+    # Page 1 (digital): tiny 100x80 icon (raw fig-001, dropped) + real 400x300 diagram (raw fig-002, kept)
     p1 = doc.new_page()
     p1.insert_text(
         (50, 72),
         "Page one is born digital with plenty of selectable text about operating systems kernels.",
         fontsize=12,
     )
+    tiny_buf = io.BytesIO()
+    Image.new("RGB", (100, 80), color=(20, 20, 20)).save(tiny_buf, format="PNG")
+    p1.insert_image(pymupdf.Rect(50, 100, 150, 180), stream=tiny_buf.getvalue())
+    p1.insert_image(pymupdf.Rect(60, 220, 460, 520), stream=_make_diagram_png(size=(400, 300)))
+    # Page 2 (scanned): no selectable text
     p2 = doc.new_page()
     p2.insert_image(pymupdf.Rect(60, 60, 500, 420), stream=_make_diagram_png(size=(440, 360)))
     doc.save(pdf_path)
@@ -280,12 +286,20 @@ async def test_runner_hybrid_mixed_pdf_routes_only_scanned_pages_to_docling(
     async def fake_exec(*cmd, **kwargs):
         cmd_list = list(cmd)
         in_path = Path(cmd_list[cmd_list.index("--input") + 1])
+        assets_out = Path(cmd_list[cmd_list.index("--assets-dir") + 1])
+        assets_out.mkdir(parents=True, exist_ok=True)
         with pymupdf.open(in_path) as sub:
             captured_page_counts.append(len(sub))
+        # Create 2 Docling diagrams (fig-001, fig-002) with distinct colors to verify no overwrite
+        Image.new("RGB", (300, 240), color=(255, 0, 0)).save(assets_out / "fig-001.png", format="PNG")
+        Image.new("RGB", (300, 240), color=(0, 255, 0)).save(assets_out / "fig-002.png", format="PNG")
         out_path = Path(cmd_list[cmd_list.index("--output-json") + 1])
         payload = ExtractionResult(
-            markdown="[page 1]\nOCR text from scanned slide two.",
-            diagrams=[],
+            markdown="[page 1]\nOCR slide two.\n<!-- DIAGRAM:fig-001 -->\n<!-- DIAGRAM:fig-002 -->",
+            diagrams=[
+                ExtractedDiagram(diagram_id="fig-001", filename="fig-001.png", page_number=1),
+                ExtractedDiagram(diagram_id="fig-002", filename="fig-002.png", page_number=1),
+            ],
             page_count=1,
             ocr_engine_used="rapidocr_en",
             worker_pid=55555,
@@ -306,11 +320,148 @@ async def test_runner_hybrid_mixed_pdf_routes_only_scanned_pages_to_docling(
 
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
 
+    assets_dir = tmp_path / "assets_mixed"
     res = await extract_document(
-        pdf_path, tmp_path / "assets_mixed", ocr_mode="standard", cache_dir=tmp_path / "cache"
+        pdf_path, assets_dir, ocr_mode="standard", cache_dir=tmp_path / "cache"
     )
     assert captured_page_counts == [1]
     assert res.page_count == 2
     assert res.ocr_engine_used == "pymupdf_fast+rapidocr_en"
     assert "[page 1]" in res.markdown and "born digital" in res.markdown
-    assert "[page 2]" in res.markdown and "OCR text from scanned slide two." in res.markdown
+    assert "[page 2]" in res.markdown and "OCR slide two." in res.markdown
+
+    # Fast path dropped fig-001 and kept fig-002 -> Docling diagrams MUST become fig-003 & fig-004 (no collision/overwrite)
+    ids = [d.diagram_id for d in res.diagrams]
+    assert ids == ["fig-002", "fig-003", "fig-004"]
+    assert len(set(ids)) == 3
+    assert "<!-- DIAGRAM:fig-002 -->" in res.markdown
+    assert "<!-- DIAGRAM:fig-003 -->" in res.markdown
+    assert "<!-- DIAGRAM:fig-004 -->" in res.markdown
+    # Verify fig-002.png on disk is still the 400x300 PyMuPDF diagram, NOT overwritten by Docling's 300x240 red image
+    with Image.open(assets_dir / "fig-002.png") as kept_fast_img:
+        assert kept_fast_img.size == (400, 300)
+    assert (assets_dir / "fig-003.png").is_file()
+    assert (assets_dir / "fig-004.png").is_file()
+
+
+async def test_runner_mixed_pdf_overlapping_id_remap_does_not_corrupt_markers(
+    tmp_path: Path, monkeypatch
+) -> None:
+    pdf_path = tmp_path / "mixed_overlap.pdf"
+    doc = pymupdf.open()
+    p1 = doc.new_page()
+    p1.insert_text(
+        (50, 72),
+        "Page one has one clean diagram (fig-001) and enough text to be classified digital.",
+        fontsize=12,
+    )
+    p1.insert_image(pymupdf.Rect(60, 120, 460, 420), stream=_make_diagram_png(size=(400, 300)))
+    p2 = doc.new_page()
+    p2.insert_image(pymupdf.Rect(60, 60, 500, 420), stream=_make_diagram_png(size=(440, 360)))
+    doc.save(pdf_path)
+    doc.close()
+
+    async def fake_exec(*cmd, **kwargs):
+        cmd_list = list(cmd)
+        assets_out = Path(cmd_list[cmd_list.index("--assets-dir") + 1])
+        assets_out.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (300, 240), color=(255, 0, 0)).save(assets_out / "fig-001.png", format="PNG")
+        Image.new("RGB", (300, 240), color=(0, 255, 0)).save(assets_out / "fig-002.png", format="PNG")
+        out_path = Path(cmd_list[cmd_list.index("--output-json") + 1])
+        payload = ExtractionResult(
+            markdown="[page 1]\nTwo scanned figures:\n<!-- DIAGRAM:fig-001 -->\n<!-- DIAGRAM:fig-002 -->",
+            diagrams=[
+                ExtractedDiagram(diagram_id="fig-001", filename="fig-001.png", page_number=1),
+                ExtractedDiagram(diagram_id="fig-002", filename="fig-002.png", page_number=1),
+            ],
+            page_count=1,
+            ocr_engine_used="rapidocr_en",
+            worker_pid=55556,
+            peak_rss_mb=250.0,
+        )
+        out_path.write_text(payload.model_dump_json(), encoding="utf-8")
+
+        class FakeProc:
+            returncode = 0
+
+            async def communicate(self):
+                return (b"", b"")
+
+            def kill(self):
+                pass
+
+        return FakeProc()
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+    res = await extract_document(
+        pdf_path, tmp_path / "assets_overlap", ocr_mode="standard", cache_dir=tmp_path / "cache"
+    )
+    # Remap is {fig-001 -> fig-002, fig-002 -> fig-003}; single-pass must keep BOTH fig-002 and fig-003!
+    assert [d.diagram_id for d in res.diagrams] == ["fig-001", "fig-002", "fig-003"]
+    p2_md = res.markdown.split("[page 2]")[1]
+    assert "<!-- DIAGRAM:fig-002 -->" in p2_md
+    assert "<!-- DIAGRAM:fig-003 -->" in p2_md
+    assert p2_md.count("<!-- DIAGRAM:fig-003 -->") == 1
+
+
+async def test_runner_fallback_ignores_page_headers_and_cleans_stale_pngs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    pdf_path = tmp_path / "multi_empty.pdf"
+    _build_digital_single_page_pdf(pdf_path)
+
+    # Simulate 6 pages with only [page N] headers + diagram markers (> 40 raw chars, 0 real body text)
+    # and a PNG written by extract_digital_pdf_fast before fallback triggers.
+    def fake_inspect(_p: Path):
+        return ([1, 2, 3, 4, 5, 6], [])
+
+    def fake_fast(_p: Path, out_assets: Path, *, pages=None):
+        out_assets.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (300, 250), color=(10, 20, 30)).save(out_assets / "fig-001.png", format="PNG")
+        empty_pages_md = "\n\n".join(f"[page {n}]" for n in range(1, 7))
+        empty_pages_md += "\n\n<!-- DIAGRAM:fig-001 -->\n![Diagram 1](assets/fig-001.png)"
+        return ExtractionResult(
+            markdown=empty_pages_md,
+            diagrams=[ExtractedDiagram(diagram_id="fig-001", filename="fig-001.png", page_number=6)],
+            page_count=6,
+            ocr_engine_used="pymupdf_fast",
+        )
+
+    docling_called = {"count": 0}
+
+    async def fake_exec(*cmd, **kwargs):
+        docling_called["count"] += 1
+        cmd_list = list(cmd)
+        out_path = Path(cmd_list[cmd_list.index("--output-json") + 1])
+        payload = ExtractionResult(
+            markdown="[page 1]\nRecovered by Docling fallback.",
+            diagrams=[],
+            page_count=6,
+            ocr_engine_used="rapidocr_en",
+            worker_pid=66666,
+            peak_rss_mb=200.0,
+        )
+        out_path.write_text(payload.model_dump_json(), encoding="utf-8")
+
+        class FakeProc:
+            returncode = 0
+
+            async def communicate(self):
+                return (b"", b"")
+
+            def kill(self):
+                pass
+
+        return FakeProc()
+
+    monkeypatch.setattr("app.prep.runner.inspect_pdf_pages", fake_inspect)
+    monkeypatch.setattr("app.prep.runner.extract_digital_pdf_fast", fake_fast)
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+
+    assets_dir = tmp_path / "assets_fallback"
+    res = await extract_document(
+        pdf_path, assets_dir, ocr_mode="standard", cache_dir=tmp_path / "cache"
+    )
+    assert docling_called["count"] == 1
+    assert res.ocr_engine_used == "rapidocr_en"
+    assert not (assets_dir / "fig-001.png").exists(), "Stale fast-path PNG must not linger after fallback"

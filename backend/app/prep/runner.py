@@ -23,6 +23,25 @@ from app.prep.models import ExtractedDiagram, ExtractionResult, OcrModeChoice
 
 logger = logging.getLogger(__name__)
 _PAGE_MARKER_SPLIT_RE = re.compile(r"(?m)^\[page\s+(\d+)\]\s*$")
+_DIAG_NUM_RE = re.compile(r"(\d+)$")
+_DIAGRAM_MARKER_RE = re.compile(r"<!--\s*DIAGRAM:(fig-\d+)\s*-->")
+_ASSET_REF_RE = re.compile(r"assets/(fig-\d+)\.png")
+_SYNTHETIC_MARKER_RE = re.compile(
+    r"(?m)^(?:\[page\s+\d+\]|<!--\s*DIAGRAM:[^\s>]+\s*-->|!\[[^\]]*\]\([^)]*\))\s*$"
+)
+
+
+def _body_text_length(markdown: str) -> int:
+    return len(_SYNTHETIC_MARKER_RE.sub("", markdown).strip())
+
+
+def _move_staged_assets(src_dir: Path, dst_dir: Path) -> None:
+    if not src_dir.is_dir():
+        return
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for item in src_dir.iterdir():
+        if item.is_file():
+            shutil.move(str(item), str(dst_dir / item.name))
 
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(
     {".pdf", ".pptx", ".docx", ".md", ".markdown", ".png", ".jpg", ".jpeg", ".webp"}
@@ -210,13 +229,14 @@ async def _extract_mixed_pdf(
     python_executable: str,
     timeout_s: float,
 ) -> ExtractionResult:
-    fast_res = await asyncio.to_thread(
-        extract_digital_pdf_fast, input_path, assets_dir, pages=digital_pages
-    )
     token = uuid.uuid4().hex
+    fast_assets = assets_dir.parent / f".fast-assets-{token}"
     subset_pdf = assets_dir.parent / f".scanned-pages-{token}.pdf"
     scanned_assets = assets_dir.parent / f".scanned-assets-{token}"
     try:
+        fast_res = await asyncio.to_thread(
+            extract_digital_pdf_fast, input_path, fast_assets, pages=digital_pages
+        )
         await asyncio.to_thread(_write_subset_pdf, input_path, subset_pdf, scanned_pages)
         docling_res = await _run_docling_worker(
             subset_pdf,
@@ -230,7 +250,16 @@ async def _extract_mixed_pdf(
         merged_pages = _split_pages_markdown(fast_res.markdown)
         scanned_md_by_rel = _split_pages_markdown(docling_res.markdown)
         merged_diagrams = list(fast_res.diagrams)
-        next_num = len(merged_diagrams) + 1
+        next_num = (
+            max(
+                (int(m.group(1)) for d in merged_diagrams if (m := _DIAG_NUM_RE.search(d.diagram_id))),
+                default=0,
+            )
+            + 1
+        )
+
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        _move_staged_assets(fast_assets, assets_dir)
 
         id_remap: dict[str, str] = {}
         for diag in docling_res.diagrams:
@@ -257,8 +286,15 @@ async def _extract_mixed_pdf(
 
         for rel_idx, orig_page in enumerate(scanned_pages, start=1):
             body = scanned_md_by_rel.get(rel_idx, "")
-            for old_id, new_id in id_remap.items():
-                body = body.replace(f"<!-- DIAGRAM:{old_id} -->", f"<!-- DIAGRAM:{new_id} -->")
+            if id_remap:
+                body = _DIAGRAM_MARKER_RE.sub(
+                    lambda m: f"<!-- DIAGRAM:{id_remap.get(m.group(1), m.group(1))} -->",
+                    body,
+                )
+                body = _ASSET_REF_RE.sub(
+                    lambda m: f"assets/{id_remap.get(m.group(1), m.group(1))}.png",
+                    body,
+                )
             merged_pages[orig_page] = body
 
         ordered = [f"[page {p}]\n{merged_pages[p]}" for p in sorted(merged_pages)]
@@ -277,6 +313,7 @@ async def _extract_mixed_pdf(
         )
     finally:
         subset_pdf.unlink(missing_ok=True)
+        shutil.rmtree(fast_assets, ignore_errors=True)
         shutil.rmtree(scanned_assets, ignore_errors=True)
 
 
@@ -311,11 +348,16 @@ async def extract_document(
         try:
             digital_pages, scanned_pages = await asyncio.to_thread(inspect_pdf_pages, input_path)
             if digital_pages and not scanned_pages:
-                fast_res = await asyncio.to_thread(
-                    extract_digital_pdf_fast, input_path, assets_dir
-                )
-                if len(fast_res.markdown.strip()) >= MIN_DIGITAL_CHARS_PER_PAGE:
-                    return fast_res
+                staging_assets = assets_dir.parent / f".fast-assets-{uuid.uuid4().hex}"
+                try:
+                    fast_res = await asyncio.to_thread(
+                        extract_digital_pdf_fast, input_path, staging_assets
+                    )
+                    if _body_text_length(fast_res.markdown) >= MIN_DIGITAL_CHARS_PER_PAGE:
+                        _move_staged_assets(staging_assets, assets_dir)
+                        return fast_res
+                finally:
+                    shutil.rmtree(staging_assets, ignore_errors=True)
             elif digital_pages and scanned_pages:
                 return await _extract_mixed_pdf(
                     input_path,

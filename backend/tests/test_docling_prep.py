@@ -66,6 +66,23 @@ def test_docling_worker_options_and_subprocess_env_isolation(tmp_path: Path):
     assert "<!-- DIAGRAM:fig-002 -->" in md_extra
 
 
+def test_replace_image_placeholders_keeps_filtered_diagrams_on_original_page():
+    paged_md = "[page 1]\nLogo:\n<!-- image -->\n[page 2]\nArchitecture:\n<!-- image -->\n[page 3]\nFooter:\n<!-- image -->"
+    # fig-001 (page 1 logo) and fig-003 (page 3 footer) were dropped; only fig-002 (page 2) survived.
+    out = replace_image_placeholders(
+        paged_md,
+        ["fig-001", "fig-002", "fig-003"],
+        kept_ids={"fig-002"},
+    )
+    p1, rest = out.split("[page 2]")
+    p2, p3 = rest.split("[page 3]")
+    assert "<!-- DIAGRAM:" not in p1
+    assert "<!-- image -->" not in p1
+    assert "<!-- DIAGRAM:fig-002 -->" in p2
+    assert "<!-- DIAGRAM:" not in p3
+    assert "<!-- image -->" not in p3
+
+
 def test_insert_page_markers():
     assert insert_page_markers("a<!-- page-break -->b<!-- page-break -->c", "<!-- page-break -->") == (
         "[page 1]\na\n[page 2]\nb\n[page 3]\nc"

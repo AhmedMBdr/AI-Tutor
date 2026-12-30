@@ -93,10 +93,17 @@ def replace_image_placeholders(
     markdown: str,
     diagram_ids: list[str],
     placeholder: str = "<!-- image -->",
+    *,
+    kept_ids: set[str] | None = None,
 ) -> str:
     out = markdown
     remaining: list[str] = []
     for diagram_id in diagram_ids:
+        is_kept = kept_ids is None or diagram_id in kept_ids
+        if not is_kept:
+            if placeholder in out:
+                out = out.replace(placeholder, "", 1)
+            continue
         marker = f"<!-- DIAGRAM:{diagram_id} -->"
         if placeholder in out:
             out = out.replace(placeholder, marker, 1)
@@ -142,15 +149,17 @@ def run_worker(
     doc = conv_result.document
 
     diagrams: list[ExtractedDiagram] = []
+    raw_picture_ids: list[str] = []
     idx = 0
     for item, _level in doc.iterate_items():
         if not isinstance(item, PictureItem):
             continue
+        idx += 1
+        diagram_id = f"fig-{idx:03d}"
+        raw_picture_ids.append(diagram_id)
         img = item.get_image(doc)
         if img is None:
             continue
-        idx += 1
-        diagram_id = f"fig-{idx:03d}"
         filename = f"{diagram_id}.png"
         _save_diagram_image(img, assets_dir / filename)
         page_number = item.prov[0].page_no if getattr(item, "prov", None) else None
@@ -180,6 +189,8 @@ def run_worker(
                 caption="",
             )
         )
+        if "fig-001" not in raw_picture_ids:
+            raw_picture_ids.append("fig-001")
 
     raw_md = doc.export_to_markdown(
         image_mode=ImageRefMode.PLACEHOLDER,
@@ -188,7 +199,8 @@ def run_worker(
     )
     norm_md = unicodedata.normalize("NFKC", raw_md)
     paged_md = insert_page_markers(norm_md)
-    final_md = replace_image_placeholders(paged_md, [d.diagram_id for d in diagrams])
+    kept_id_set = {d.diagram_id for d in diagrams}
+    final_md = replace_image_placeholders(paged_md, raw_picture_ids, kept_ids=kept_id_set)
     final_md = final_md.replace("<!-- image -->", "")
 
     pages = getattr(doc, "pages", None)
