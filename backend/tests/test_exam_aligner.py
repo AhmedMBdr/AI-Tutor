@@ -404,9 +404,10 @@ async def test_align_case1_ch02_matches_questions_and_builds_sidecar() -> None:
 @pytest.mark.asyncio
 async def test_align_case1b_ch01_pure_content_allows_cross_chapter_and_rejects_hallucinated_ids() -> None:
     exam = _make_os_mock_exam()
+    # Non-chaptered deck uses pure content-depth matching (cross-chapter matches allowed).
     ch1_chunks = [
         (
-            "# Chapter 1: Operating System Introduction\n\n"
+            "# Week 1: Operating System Introduction\n\n"
             "## Interrupts, Traps, and Dual-Mode Operation\n"
             "Hardware **dual-mode** operation separates user mode and **kernel mode** using a mode bit, "
             "blocking **privileged** instructions until a **trap** or **interrupt** occurs. "
@@ -445,7 +446,7 @@ async def test_align_case1b_ch01_pure_content_allows_cross_chapter_and_rejects_h
     llm = FakeLLM([stage2_payload], provider_id="local_llama")
     plan = await align_exam_to_lecture(
         exam,
-        lecture_title="Chapter 1: Operating System Introduction",
+        lecture_title="Week 1: Operating System Introduction",
         chunks=ch1_chunks,
         llm_provider=llm,
         mode="auto",
@@ -802,10 +803,11 @@ async def test_api_provider_includes_all_60_candidates_without_truncating_block(
         [json.dumps({"matched_questions": [], "lecture_focus_notes": []})],
         provider_id="remote_openai",
     )
+    review_chunks = [c.replace("# Chapter 2:", "# Review:") for c in _ch2_lecture_chunks()]
     await align_exam_to_lecture(
         verbose_exam,
-        lecture_title="Chapter 2: Operating-System Structures",
-        chunks=_ch2_lecture_chunks(),
+        lecture_title="Operating-System Structures Review",
+        chunks=review_chunks,
         llm_provider=llm,
     )
     assert len(llm.requests) == 1
@@ -860,6 +862,8 @@ async def test_exam_aligner_scales_caps_by_ctx_size_and_skips_zero_overlap_stage
     ]
     overlapping_exam = exam.model_copy(update={"questions": overlapping_questions})
 
+    review_chunks = [c.replace("# Chapter 2:", "# Review:") for c in _ch2_lecture_chunks()]
+
     # 1. Remote openai_compatible with ctx_size=6144 uses small cap (<= 15 candidates)
     small_ctx_llm = FakeLLM(
         [json.dumps({"matched_questions": [], "lecture_focus_notes": []})],
@@ -867,8 +871,8 @@ async def test_exam_aligner_scales_caps_by_ctx_size_and_skips_zero_overlap_stage
     )
     await align_exam_to_lecture(
         overlapping_exam,
-        lecture_title="Chapter 2: Operating-System Structures",
-        chunks=_ch2_lecture_chunks(),
+        lecture_title="Operating-System Structures Review",
+        chunks=review_chunks,
         llm_provider=small_ctx_llm,
         ctx_size=6144,
     )
@@ -884,8 +888,8 @@ async def test_exam_aligner_scales_caps_by_ctx_size_and_skips_zero_overlap_stage
     )
     await align_exam_to_lecture(
         overlapping_exam,
-        lecture_title="Chapter 2: Operating-System Structures",
-        chunks=_ch2_lecture_chunks(),
+        lecture_title="Operating-System Structures Review",
+        chunks=review_chunks,
         llm_provider=large_ctx_llm,
         ctx_size=16384,
     )
@@ -1007,3 +1011,158 @@ async def test_finalize_upload_alignment_parallelizes_style_quiz_generation_for_
     )
     assert local_llm.peak_concurrency == 1
     assert set(local_alignment.objective_quizzes.keys()) == {1, 2, 3, 4}
+
+
+@pytest.mark.asyncio
+async def test_align_exam_applies_strict_chapter_scope_guard_on_single_exam() -> None:
+    exam = _make_os_mock_exam()
+    # Remove Chapter 1 questions and mark Chapter 1 excluded so Ch 1 must short-circuit with 0 LLM calls.
+    no_ch1_questions = [q for q in exam.questions if "Chapter 1" not in q.section_hint]
+    scoped_exam = exam.model_copy(
+        update={
+            "questions": no_ch1_questions,
+            "style_profile": exam.style_profile.model_copy(
+                update={"covered_chapters": [2, 3, 4, 5, 6], "excluded_chapters": [1]}
+            ),
+        }
+    )
+
+    # Case 2: Chapter 1 excluded -> 0 LLM calls, style_only, scope warning recorded
+    zero_llm = FakeLLM([], provider_id="remote_openai")
+    ch1_plan = await align_exam_to_lecture(
+        scoped_exam,
+        lecture_title="W-ch01",
+        chunks=["# Chapter 1: Introduction\nInterrupts, traps, and process overview."],
+        llm_provider=zero_llm,
+    )
+    assert ch1_plan.alignment_mode == "style_only"
+    assert ch1_plan.matched_cues == []
+    assert zero_llm.requests == []
+    assert any("Chapter 1" in w for w in ch1_plan.warnings)
+
+    # Case 1: Chapter 2 covered -> ONLY Chapter 2 candidates (q-057..q-060) sent to LLM
+    ch2_llm = FakeLLM(
+        [json.dumps({"matched_questions": [], "lecture_focus_notes": []})],
+        provider_id="remote_openai",
+    )
+    await align_exam_to_lecture(
+        scoped_exam,
+        lecture_title="W-ch02",
+        chunks=_ch2_lecture_chunks(),
+        llm_provider=ch2_llm,
+    )
+    assert len(ch2_llm.requests) == 1
+    user_msg = ch2_llm.requests[0].messages[1].content
+    for qid in ("q-057", "q-058", "q-059", "q-060"):
+        assert f"[{qid}]" in user_msg
+    assert "[q-011]" not in user_msg
+    assert "[q-033]" not in user_msg
+
+
+@pytest.mark.asyncio
+async def test_build_alignment_resolves_figure_urls_and_mixed_multi_exam_style() -> None:
+    from app.vault.models import DiagramDescription
+
+    exam = ExamDocument(
+        index=ExamIndex(
+            slug="exam-a",
+            title="Exam A + Exam B",
+            source_filename="a.pdf, b.pdf",
+            source_hash="hash-a",
+            question_count=3,
+            diagram_count=1,
+            has_answer_key=True,
+            dominant_format="mixed",
+            created_at="2026-12-30T00:00:00Z",
+            updated_at="2026-12-30T00:00:00Z",
+        ),
+        style_profile=ExamStyleProfile(
+            dominant_format="mixed",
+            option_count=4,
+            difficulty="applied",
+            has_answer_key=True,
+            style_summary="Mixed MCQ and short-answer exams",
+        ),
+        questions=[
+            ExamQuestion(
+                question_id="exam-a::q-001",
+                number=1,
+                question_type="mcq",
+                stem="What is shown in the paging diagram?",
+                options=_make_option_set("VPN", "Frame", "TLB", "Cache"),
+                correct_answer="A",
+                figure_refs=["fig-001.png"],
+                source_exam_slug="exam-a",
+            ),
+            ExamQuestion(
+                question_id="exam-a::q-002",
+                number=2,
+                question_type="mcq",
+                stem="Which table maps VPN to PFN?",
+                options=_make_option_set("Page table", "Inode", "PCB", "FAT"),
+                correct_answer="A",
+                source_exam_slug="exam-a",
+            ),
+            ExamQuestion(
+                question_id="exam-b::q-001",
+                number=3,
+                question_type="short_answer",
+                stem="Explain internal fragmentation.",
+                source_exam_slug="exam-b",
+            ),
+        ],
+        diagrams=[
+            DiagramDescription(
+                diagram_id="fig-001",
+                filename="fig-001.png",
+                page_number=1,
+                caption="Two-level page table",
+                status="vision_skipped",
+            )
+        ],
+    )
+    objectives = _make_ch2_objectives()[:2]
+    plan = ExamAlignmentPlan(
+        exam_slug="exam-a",
+        exam_title="Exam A + Exam B",
+        alignment_mode="matched_questions",
+        style_profile=exam.style_profile,
+        matched_cues=[
+            MatchedExamCue(
+                question_id="exam-a::q-001",
+                target_objective_number=1,
+                target_topic="Paging",
+                teaching_emphasis="Read VPN from the figure.",
+            )
+        ],
+    )
+    style_resp = json.dumps(
+        {
+            "items": [
+                {
+                    "format": "mcq",
+                    "prompt": "Which kernel design isolates drivers in user space?",
+                    "options": [
+                        {"label": "A", "text": "Microkernel"},
+                        {"label": "B", "text": "Monolithic"},
+                    ],
+                    "correct_answer": "A",
+                    "rubric": ["Names microkernel"],
+                    "explanation_hint": "Microkernels run drivers as user servers.",
+                }
+            ]
+        }
+    )
+    llm = FakeLLM([style_resp], provider_id="remote_openai")
+    alignment = await build_lecture_exam_alignment(exam, plan, objectives, llm_provider=llm)
+
+    obj1_item = alignment.objective_quizzes[1][0]
+    assert obj1_item.source_exam_slug == "exam-a"
+    assert obj1_item.figure_urls == ["/api/exams/exam-a/assets/fig-001.png"]
+    assert obj1_item.figure_captions == ["Two-level page table"]
+
+    # Uncovered Objective 2 uses resolve_effective_style_format ("mcq") rather than whiteboard fallback
+    obj2_item = alignment.objective_quizzes[2][0]
+    assert obj2_item.source == "exam_style_generated"
+    assert obj2_item.format == "mcq"
+    assert len(llm.requests) == 1

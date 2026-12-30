@@ -25,6 +25,7 @@ from app.prep.exam_align_jobs import (
     finalize_upload_alignment,
     run_lecture_exam_align_job,
 )
+from app.prep.exam_scope import resolve_exam_slugs
 from app.prep.models import (
     ExamAlignMode, ExamModeChoice, ExtractionResult, OcrModeChoice, PrepJobStatus, VisionModeChoice,
 )
@@ -142,22 +143,24 @@ class PrepJobManager:
     def start_job(
         self, temp_file: Path, source_filename: str, *, ocr_mode: OcrModeChoice = "standard",
         vision_mode: VisionModeChoice = "auto", exam_slug: str | None = None,
-        exam_mode: ExamModeChoice = "auto",
+        exam_slugs: list[str] | None = None, exam_mode: ExamModeChoice = "auto",
     ) -> PrepJobStatus:
         self._evict_if_needed()
         job_id = uuid.uuid4().hex[:12]
         status = PrepJobStatus(
             job_id=job_id, stage="extracting", progress=0.15, source_filename=source_filename
         )
+        resolved = resolve_exam_slugs(exam_slug, exam_slugs)
         self._jobs[job_id] = status
         self._tasks[job_id] = asyncio.create_task(
-            self._run_job(job_id, temp_file, source_filename, ocr_mode, vision_mode, exam_slug, exam_mode)
+            self._run_job(job_id, temp_file, source_filename, ocr_mode, vision_mode, resolved, exam_mode)
         )
         return status.model_copy()
 
     def start_align_job(
         self, lecture_slug: str, *, exam_slug: str | None = None,
-        mode: ExamAlignMode = "auto", source_filename: str | None = None,
+        exam_slugs: list[str] | None = None, mode: ExamAlignMode = "auto",
+        source_filename: str | None = None,
     ) -> PrepJobStatus:
         self._evict_if_needed()
         job_id = uuid.uuid4().hex[:12]
@@ -166,23 +169,21 @@ class PrepJobManager:
             source_filename=source_filename or lecture_slug,
             lecture_slug=lecture_slug, vision_status="done",
         )
+        resolved = resolve_exam_slugs(exam_slug, exam_slugs)
         self._jobs[job_id] = status
         self._tasks[job_id] = asyncio.create_task(
-            self._run_align_job(job_id, lecture_slug, exam_slug, mode)
+            self._run_align_job(job_id, lecture_slug, resolved, mode)
         )
         return status.model_copy()
 
     async def _run_align_job(
-        self, job_id: str, lecture_slug: str, exam_slug: str | None, mode: ExamAlignMode
+        self, job_id: str, lecture_slug: str, exam_slugs: list[str], mode: ExamAlignMode
     ) -> None:
         settings = self._settings_store.current
         try:
             _, warnings = await run_lecture_exam_align_job(
-                settings=settings,
-                llm_provider=self._registry.get_llm(),
-                lecture_slug=lecture_slug,
-                exam_slug=exam_slug,
-                mode=mode,
+                settings=settings, llm_provider=self._registry.get_llm(),
+                lecture_slug=lecture_slug, exam_slugs=exam_slugs, mode=mode,
             )
             self._update_job(job_id, stage="ready", progress=1.0, lecture_slug=lecture_slug, warnings=warnings)
         except asyncio.CancelledError:
@@ -219,7 +220,7 @@ class PrepJobManager:
         source_filename: str,
         ocr_mode: OcrModeChoice,
         vision_mode: VisionModeChoice,
-        exam_slug: str | None = None,
+        exam_slugs: list[str] | None = None,
         exam_mode: ExamModeChoice = "auto",
     ) -> None:
         settings = self._settings_store.current
@@ -278,11 +279,11 @@ class PrepJobManager:
             prep_reasoning = "off" if llm.provider_id == "local_llama" else settings.providers.prep_reasoning_mode
             ctx_size = settings.llama_ctx_size if llm.provider_id == "local_llama" else settings.providers.llm_ctx_size
             exam_doc = exam_plan = None
-            if exam_slug:
+            if exam_slugs:
                 self._update_job(job_id, stage="aligning_exam", progress=0.6, warnings=warnings)
                 t_align = time.perf_counter()
                 exam_doc, exam_plan = await align_for_upload(
-                    exam_store=exam_store, exam_slug=exam_slug, exam_mode=exam_mode,
+                    exam_store=exam_store, exam_slugs=exam_slugs, exam_mode=exam_mode,
                     lecture_title=lecture_title, grounded_md=grounded_md, llm_provider=llm,
                     ctx_size=ctx_size, reasoning_mode=prep_reasoning,
                 )
@@ -325,6 +326,8 @@ class PrepJobManager:
                 warnings=warnings, objectives=build_objective_summaries(objectives),
                 exam_slug=alignment.exam_slug if alignment else None,
                 exam_title=alignment.exam_title if alignment else "",
+                exam_slugs=alignment.exam_slugs if alignment else [],
+                exam_titles=alignment.exam_titles if alignment else [],
                 exam_alignment_mode=alignment.alignment_mode if alignment else "none",
                 matched_exam_question_count=len(alignment.matched_question_ids) if alignment else 0,
             )

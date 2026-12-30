@@ -298,6 +298,7 @@ class VaultManager:
                 objective_count=len(index.objectives), diagram_count=index.diagram_count,
                 vision_status=index.vision_status, updated_at=index.updated_at,
                 warnings=index.warnings, exam_slug=index.exam_slug, exam_title=index.exam_title,
+                exam_slugs=index.exam_slugs, exam_titles=index.exam_titles,
                 exam_alignment_mode=index.exam_alignment_mode,
                 matched_exam_question_count=index.matched_exam_question_count,
             ))

@@ -9,6 +9,7 @@ import pytest
 from app.config import SettingsStore
 from app.prep.exam_aligner import ExamAlignmentPlan, MatchedExamCue, align_exam_to_lecture, build_lecture_exam_alignment, shortlist_exam_candidates
 from app.prep.exam_parser import _build_deterministic_style_profile, parse_exam_deterministically, profile_exam_style
+from app.prep.exam_scope import extract_exam_scope_metadata, filter_exam_questions_by_scope
 from app.prep.runner import extract_document
 from app.prep.text_utils import _chunk_markdown
 from app.providers.base import LLMProvider, LLMRequest, LLMResponse
@@ -112,6 +113,10 @@ async def test_real_mock_exam_pdf_parses_60_questions_and_keys(tmp_path: Path) -
         assert by_id[qid].question_type == "mcq"
         assert len(by_id[qid].options) == 4
 
+    covered, excluded = extract_exam_scope_metadata(res.markdown, questions)
+    assert covered == [2, 3, 5, 6, 8, 9]
+    assert {1, 4, 7} <= set(excluded)
+
     ch2_keywords = (
         "# Chapter 2 - Operating-System Structures\n"
         "command interpreter shell CLI GUI system calls API POSIX "
@@ -125,15 +130,34 @@ async def test_real_mock_exam_pdf_parses_60_questions_and_keys(tmp_path: Path) -
     vm = VaultManager(tmp_path / "vault")
     vm.ensure_structure()
     store = ExamVaultStore(vm)
+    style_profile = _build_deterministic_style_profile(questions, "Operating Systems AI Mock Exam").model_copy(
+        update={"covered_chapters": covered, "excluded_chapters": excluded}
+    )
     doc = ExamDocument(
         index=ExamIndex(
             slug="os-ai-mock-exam", title="Operating Systems AI Mock Exam", source_filename=MOCK_EXAM_PDF.name,
             source_hash="real-pdf-test", question_count=len(questions), has_answer_key=True,
             dominant_format="mcq", created_at="2026-12-29T00:00:00Z", updated_at="2026-12-29T00:00:00Z",
         ),
-        style_profile=_build_deterministic_style_profile(questions, "Operating Systems AI Mock Exam"),
+        style_profile=style_profile,
         questions=questions,
     )
+
+    # Case 2 (W-ch01.pdf): strict chapter-scope guard enters style_only with 0 LLM calls.
+    ch1_plan = await align_exam_to_lecture(
+        doc,
+        lecture_title="W-ch01",
+        chunks=["# Chapter 1: Introduction\nMultiprogramming and processes overview."],
+        llm_provider=_UnusedLLM(),
+    )
+    assert ch1_plan.alignment_mode == "style_only"
+    assert ch1_plan.matched_cues == []
+
+    # Case 1 (W-ch02.pdf): strict chapter-scope filter returns ONLY Q57-Q60 (zero Ch 3/5/6/8/9 leakage).
+    ch2_scoped, ch2_warn = filter_exam_questions_by_scope(doc, 2)
+    assert ch2_warn is None
+    assert {q.question_id for q in ch2_scoped} == {"q-057", "q-058", "q-059", "q-060"}
+
     store.write_exam(doc)
     reloaded = store.read_exam("os-ai-mock-exam")
     ch2_objs = _make_ch2_objectives()

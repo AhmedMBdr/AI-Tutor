@@ -41,6 +41,20 @@ _CONTRAST_SPLIT_RE = re.compile(r"(?i)(?=\b(?:while|whereas|but|however|except|e
 _TITLE_CHAPTER_RE = re.compile(r"(?i)(?:^|[\s_\-/(\[])(?:chapter|ch\.?)\s*[-_]?0*([1-9]\d?)(?=$|[\s_\-./)\]:,])")
 _HEADING_CHAPTER_RE = re.compile(r"(?i)^\s*(?:#{1,4}\s+)?(?:\*{1,2})?(?:chapter|ch\.?)\s*[-_:]?\s*0*([1-9]\d?)(?=$|[\s:.\-–—*)])")
 _CROSS_REF_RE = re.compile(r"(?i)\b(?:prerequisite|see\s+ch|from\s+ch|in\s+ch|review\s+of\s+ch)")
+_ANSWER_LEAK_PATTERNS = (
+    re.compile(r"\(\s*(?i:(?:correct\s+)?(?:answer|key)\s*[:=\-]?\s*(?:option\s+|choice\s+)?)[A-E]\s*\)"),
+    re.compile(r"\b(?i:(?:the\s+)?(?:correct\s+)?answer\s*(?:(?:[:=\-]\s*(?:option\s+|choice\s+)?)|(?:is\s+(?:option\s+|choice\s+))))[A-E]\b\.?"),
+    re.compile(r"\b(?i:(?:the\s+)?(?:correct\s+)?answer\s+is\s+)[A-E](?=$|[.,;:)!?])\.?"),
+    re.compile(r"\b(?i:(?:option|choice)\s+)[A-E](?i:\s+is\s+(?:the\s+)?(?:correct|right|answer)\b)[^.;]*[.;]?"),
+    re.compile(r"\b(?i:answer\s*key\s*[:=\-]?\s*)[A-E]\b\.?"),
+)
+
+
+def sanitize_focus_text(text: str) -> str:
+    cleaned = text.strip()
+    for pat in _ANSWER_LEAK_PATTERNS:
+        cleaned = pat.sub("", cleaned)
+    return re.sub(r"\s{2,}", " ", cleaned).strip(" ;,-")
 
 
 def _join_unique(values: Iterable[str]) -> str:
@@ -235,7 +249,10 @@ def merge_exams_for_alignment(
         section_summary=list(dict.fromkeys(s for e in src for s in e.style_profile.section_summary))[:20],
         style_summary=_join_unique(e.style_profile.style_summary for e in src), covered_chapters=covered, excluded_chapters=excluded,
     )
-    merged_diagrams = [d for e in exams for d in e.diagrams]
+    merged_diagrams = [
+        d.model_copy(update={"diagram_id": f"{e.index.slug}::{d.diagram_id}"})
+        for e in exams for d in e.diagrams
+    ]
     merged_index = ExamIndex(
         slug=exams[0].index.slug, title=" + ".join(e.index.title for e in exams),
         source_filename=", ".join(e.index.source_filename for e in exams), source_hash=exams[0].index.source_hash,
@@ -245,6 +262,19 @@ def merge_exams_for_alignment(
         warnings=list(dict.fromkeys([*(w for e in exams for w in e.index.warnings), *warnings])),
     )
     return ExamDocument(index=merged_index, style_profile=merged_style, questions=merged_questions, diagrams=merged_diagrams), warnings
+
+
+def resolve_question_figures(
+    q: ExamQuestion, default_slug: str, diagrams: Sequence[DiagramDescription]
+) -> tuple[list[str], list[str]]:
+    if not q.figure_refs:
+        return [], []
+    q_slug = q.source_exam_slug or default_slug
+    scoped_caps = {d.filename: d.caption for d in diagrams if d.diagram_id.startswith(f"{q_slug}::")}
+    fallback_caps = {d.filename: d.caption for d in diagrams}
+    urls = [f"/api/exams/{q_slug}/assets/{ref}" for ref in q.figure_refs]
+    caps = [scoped_caps.get(ref, fallback_caps.get(ref, "")) for ref in q.figure_refs]
+    return urls, caps
 
 
 def resolve_effective_style_format(exam: ExamDocument) -> QuizFormat:

@@ -619,3 +619,213 @@ def test_exam_alignment_validation_and_style_only_upload(tmp_path: Path):
             )
     finally:
         app.dependency_overrides.clear()
+
+
+def test_multi_exam_upload_realign_and_detach_preserve_backward_compat(tmp_path: Path):
+    from app.api.exams import get_exam_job_manager
+    from app.prep.exam_jobs import ExamJobManager
+    from app.session.quiz_manager import QuizManager
+
+    vault, store, reg, _llm, mgr, _ = _make_test_env(tmp_path)
+
+    class _MultiExamLLM(_ExamPrepLLM):
+        async def complete(self, request: LLMRequest, cancel_event=None) -> LLMResponse:
+            schema_name = (
+                (request.response_format or {}).get("json_schema", {}).get("name", "")
+            )
+            if schema_name == "exam_alignment":
+                self.calls.append(request)
+                user_msg = request.messages[1].content
+                matched = []
+                if "::q-001]" in user_msg:
+                    import re
+
+                    for qid in re.findall(r"\[([a-z0-9-]+::q-001)\]", user_msg):
+                        matched.append(
+                            {
+                                "question_id": qid,
+                                "target_objective_number": 1,
+                                "target_topic": "Virtual Address Splitting",
+                                "teaching_emphasis": "Split VPN and page offset.",
+                                "distractor_trap": "Confusing offset bits with frame count.",
+                            }
+                        )
+                return LLMResponse(
+                    text=json.dumps(
+                        {
+                            "matched_questions": matched,
+                            "lecture_focus_notes": ["Practice address translation."],
+                        }
+                    ),
+                    completion_tokens=150,
+                    model="fake",
+                )
+            if schema_name == "exam_style_profile":
+                self.calls.append(request)
+                return LLMResponse(
+                    text=json.dumps(
+                        {
+                            "dominant_format": "mcq",
+                            "option_count": 4,
+                            "difficulty": "applied",
+                            "phrasing_style": "Concise paging scenarios",
+                            "distractor_style": "Adjacent bit widths",
+                            "style_summary": "4-option paging MCQs",
+                        }
+                    ),
+                    completion_tokens=80,
+                    model="fake",
+                )
+            return await super().complete(request, cancel_event)
+
+    reg._llm = _MultiExamLLM()  # type: ignore[assignment]
+
+    async def fake_exam_extractor(input_path: Path, assets_dir: Path, **kw):
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        raw = input_path.read_text(encoding="utf-8")
+        diagrams: list[ExtractedDiagram] = []
+        if "fig-001.png" in raw:
+            (assets_dir / "fig-001.png").write_bytes(b"\x89PNG\r\n\x1a\nexamfig")
+            diagrams.append(
+                ExtractedDiagram(
+                    diagram_id="fig-001",
+                    filename="fig-001.png",
+                    page_number=1,
+                    caption="Page table layout",
+                )
+            )
+        return ExtractionResult(markdown=raw, diagrams=diagrams, page_count=1)
+
+    exam_mgr = ExamJobManager(store, reg, extractor=fake_exam_extractor)
+    exam1_md = (
+        "# OS Midterm 1\n\n"
+        "Note: Chapter 1 is not assessed on this exam.\n\n"
+        "## Chapter 2 - Paging\n"
+        "[page 1]\n"
+        "1. Refer to the diagram below: ![Page table layout](assets/fig-001.png) "
+        "For 4KB pages, how many bits form the virtual address page offset?\n"
+        "A. 10 bits\nB. 12 bits\nC. 16 bits\nD. 20 bits\n\n"
+        "## Answer Key\n1. B\n"
+    )
+    exam2_md = (
+        "# OS Quiz Bank\n\n"
+        "## Chapter 2 - TLB and Paging\n"
+        "1. What does the TLB cache during virtual address translation?\n"
+        "A. Recent VPN-to-frame mappings\nB. Disk blocks\nC. File descriptors\nD. Page offsets\n\n"
+        "## Answer Key\n1. A\n"
+    )
+
+    def _poll_exam_job(client: TestClient, job_id: str) -> dict:
+        status = None
+        for _ in range(100):
+            status = client.get(f"/api/exams/jobs/{job_id}").json()
+            if status["stage"] in ("ready", "failed"):
+                return status
+            time.sleep(0.01)
+        raise AssertionError(f"Exam job {job_id} did not finish; last={status}")
+
+    app.dependency_overrides[get_settings_store] = lambda: store
+    app.dependency_overrides[get_provider_registry] = lambda: reg
+    app.dependency_overrides[get_prep_job_manager] = lambda: mgr
+    app.dependency_overrides[get_exam_job_manager] = lambda: exam_mgr
+    try:
+        with TestClient(app) as client:
+            r_ex1 = client.post(
+                "/api/exams/upload",
+                files={"file": ("OS-Midterm-1.md", exam1_md.encode("utf-8"), "text/markdown")},
+            )
+            assert r_ex1.status_code == 202, r_ex1.text
+            ex1_job = _poll_exam_job(client, r_ex1.json()["job_id"])
+            assert ex1_job["stage"] == "ready", ex1_job
+            slug1 = ex1_job["exam_slug"]
+            assert slug1 is not None
+
+            r_ex2 = client.post(
+                "/api/exams/upload",
+                files={"file": ("OS-Quiz-Bank.md", exam2_md.encode("utf-8"), "text/markdown")},
+            )
+            assert r_ex2.status_code == 202, r_ex2.text
+            ex2_job = _poll_exam_job(client, r_ex2.json()["job_id"])
+            assert ex2_job["stage"] == "ready", ex2_job
+            slug2 = ex2_job["exam_slug"]
+            assert slug2 is not None
+
+            # Exam 1 should persist figure metadata and chapter scope
+            ex1_doc = client.get(f"/api/exams/{slug1}").json()
+            assert ex1_doc["index"]["diagram_count"] == 1
+            assert len(ex1_doc["diagrams"]) == 1
+            assert ex1_doc["questions"][0]["figure_refs"] == ["fig-001.png"]
+            assert "![Page table layout]" not in ex1_doc["questions"][0]["stem"]
+            assert ex1_doc["style_profile"]["covered_chapters"] == [2]
+            assert 1 in ex1_doc["style_profile"]["excluded_chapters"]
+
+            # Upload lecture with multi-exam form field (JSON array)
+            r_up = client.post(
+                "/api/prep/upload",
+                files={"file": ("Ch02-Paging.pdf", b"%PDF-1.4 paging", "application/pdf")},
+                data={"vision_mode": "skip", "exam_slugs": json.dumps([slug1, slug2])},
+            )
+            assert r_up.status_code == 202, r_up.text
+            up_job = _poll_job(client, r_up.json()["job_id"])
+            assert up_job["stage"] == "ready", up_job
+            lec_slug = up_job["lecture_slug"]
+            assert lec_slug is not None
+
+            # Re-align explicitly with exam_slugs=[slug1, slug2]
+            r_align = client.post(
+                f"/api/lectures/{lec_slug}/align-exam",
+                json={"exam_slugs": [slug1, slug2], "mode": "auto"},
+            )
+            assert r_align.status_code == 202, r_align.text
+            align_job = _poll_job(client, r_align.json()["job_id"])
+            assert align_job["stage"] == "ready", align_job
+
+            vm = VaultManager(vault)
+            detail = vm.read_lecture_detail(lec_slug)
+            assert detail.index.exam_slugs == [slug1, slug2]
+            assert detail.index.exam_slug == slug1
+            assert len(detail.index.exam_titles) == 2
+
+            # GET /api/lectures returns exam_slugs & exam_titles on LectureSummary
+            lectures = client.get("/api/lectures").json()
+            lec_summary = next(x for x in lectures if x["slug"] == lec_slug)
+            assert lec_summary["exam_slugs"] == [slug1, slug2]
+            assert lec_summary["exam_slug"] == slug1
+            assert len(lec_summary["exam_titles"]) == 2
+
+            # Alignment and QuizManager.client_items() expose figure_urls without correct_answer
+            alignment = ExamVaultStore(vm).read_lecture_exam_alignment(lec_slug)
+            assert alignment is not None
+            assert alignment.exam_slugs == [slug1, slug2]
+            assert alignment.exam_slug == slug1
+            obj1_items = alignment.objective_quizzes[1]
+            fig_item = next(it for it in obj1_items if it.source_exam_slug == slug1)
+            assert fig_item.figure_urls == [f"/api/exams/{slug1}/assets/fig-001.png"]
+            assert fig_item.figure_captions == ["Page table layout"]
+
+            qm = QuizManager(vm, lec_slug)
+            qm.start_quiz(detail.objectives[0], lesson_board_filename=None)
+            client_items = qm.client_items()
+            assert any(
+                it["figure_urls"] == [f"/api/exams/{slug1}/assets/fig-001.png"]
+                and it["source_exam_slug"] == slug1
+                for it in client_items
+            )
+            assert all("correct_answer" not in it for it in client_items)
+
+            # Detach clears both exam_slugs and exam_slug
+            r_detach = client.post(
+                f"/api/lectures/{lec_slug}/align-exam",
+                json={"exam_slug": None, "exam_slugs": [], "mode": "ignore"},
+            )
+            assert r_detach.status_code == 202, r_detach.text
+            detach_job = _poll_job(client, r_detach.json()["job_id"])
+            assert detach_job["stage"] == "ready", detach_job
+
+            detached = vm.read_lecture_detail(lec_slug)
+            assert detached.index.exam_slugs == []
+            assert detached.index.exam_titles == []
+            assert detached.index.exam_slug is None
+            assert detached.index.exam_alignment_mode == "none"
+    finally:
+        app.dependency_overrides.clear()

@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from app.api.system import SettingsStoreDep
 from app.config import SettingsStore
 from app.prep.background_vision import get_lecture_lock
+from app.prep.exam_scope import resolve_exam_slugs
 from app.prep.lesson_builder import PrepJobManager
 from app.prep.models import (
     AlignExamRequest,
@@ -67,17 +68,20 @@ async def upload_lecture_for_prep(
     ocr_mode: Annotated[OcrModeChoice, Form()] = "standard",
     vision_mode: Annotated[VisionModeChoice, Form()] = "auto",
     exam_slug: Annotated[str | None, Form()] = None,
+    exam_slugs: Annotated[str | None, Form()] = None,
     exam_mode: Annotated[ExamModeChoice, Form()] = "auto",
 ) -> PrepJobStatus:
     vm = _get_vault_manager(store)
-    cleaned_exam_slug = exam_slug.strip() or None if exam_slug else None
-    if cleaned_exam_slug:
-        try:
-            ExamVaultStore(vm).read_exam(cleaned_exam_slug)
-        except VaultPathEscapeError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except VaultNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+    resolved_exam_slugs = resolve_exam_slugs(exam_slug, exam_slugs)
+    if resolved_exam_slugs:
+        exam_store = ExamVaultStore(vm)
+        for slug_item in resolved_exam_slugs:
+            try:
+                exam_store.read_exam(slug_item)
+            except VaultPathEscapeError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except VaultNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     source_filename = Path(file.filename or "").name
     ext = Path(source_filename).suffix.lower()
@@ -118,7 +122,8 @@ async def upload_lecture_for_prep(
             source_filename,
             ocr_mode=ocr_mode,
             vision_mode=vision_mode,
-            exam_slug=cleaned_exam_slug,
+            exam_slug=resolved_exam_slugs[0] if resolved_exam_slugs else None,
+            exam_slugs=resolved_exam_slugs,
             exam_mode=exam_mode,
         )
         handed_off = True
@@ -252,18 +257,21 @@ async def align_lecture_with_exam(
     except VaultNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    cleaned_exam_slug = payload.exam_slug.strip() or None if payload.exam_slug else None
-    if cleaned_exam_slug and payload.mode != "ignore":
-        try:
-            ExamVaultStore(vm).read_exam(cleaned_exam_slug)
-        except VaultPathEscapeError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except VaultNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+    resolved_exam_slugs = resolve_exam_slugs(payload.exam_slug, payload.exam_slugs)
+    if resolved_exam_slugs and payload.mode != "ignore":
+        exam_store = ExamVaultStore(vm)
+        for slug_item in resolved_exam_slugs:
+            try:
+                exam_store.read_exam(slug_item)
+            except VaultPathEscapeError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except VaultNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     return manager.start_align_job(
         slug,
-        exam_slug=cleaned_exam_slug,
+        exam_slug=resolved_exam_slugs[0] if resolved_exam_slugs else None,
+        exam_slugs=resolved_exam_slugs,
         mode=payload.mode,
         source_filename=lecture_index.source_filename,
     )

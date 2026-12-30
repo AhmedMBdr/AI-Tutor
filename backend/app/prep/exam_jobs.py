@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.config import SettingsStore
 from app.prep.exam_parser import parse_exam_questions, profile_exam_style
+from app.prep.exam_scope import attach_exam_figures, extract_exam_scope_metadata
 from app.prep.jobs import (
     ExtractorFn,
     _hash_file_sha256,
@@ -166,6 +167,9 @@ class ExamJobManager:
                 llm_provider=llm,
                 reasoning_mode=prep_reasoning,
             )
+            questions, diagrams = attach_exam_figures(
+                extraction.markdown, questions, extraction.diagrams
+            )
             self._update_job(
                 job_id,
                 stage="profiling_style",
@@ -180,6 +184,15 @@ class ExamJobManager:
                 reasoning_mode=prep_reasoning,
                 warnings_out=warnings,
             )
+            covered_chapters, excluded_chapters = extract_exam_scope_metadata(
+                extraction.markdown, questions
+            )
+            style_profile = style_profile.model_copy(
+                update={
+                    "covered_chapters": covered_chapters,
+                    "excluded_chapters": excluded_chapters,
+                }
+            )
             timer.stop("parse_profile_ms")
             log_prep_timings(logger, f"exam:{slug}", timer.as_dict())
 
@@ -190,6 +203,7 @@ class ExamJobManager:
                 source_filename=source_filename,
                 source_hash=source_hash,
                 question_count=len(questions),
+                diagram_count=len(diagrams),
                 has_answer_key=style_profile.has_answer_key,
                 dominant_format=style_profile.dominant_format,
                 created_at=now,
@@ -200,6 +214,7 @@ class ExamJobManager:
                 index=index,
                 style_profile=style_profile,
                 questions=questions,
+                diagrams=diagrams,
             )
             exam_store.write_exam(doc)
             exam_persisted = True

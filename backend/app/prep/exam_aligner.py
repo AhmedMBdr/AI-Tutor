@@ -9,6 +9,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.prep.exam_parser import _SHORT_CS_TERMS, _STOPWORDS as _PARSER_STOPWORDS
+from app.prep.exam_scope import (
+    detect_lecture_chapter, filter_exam_questions_by_scope,
+    resolve_effective_style_format, resolve_question_figures,
+    sanitize_focus_text as _sanitize_focus_text,
+)
 from app.prep.objective_builder import chunk_digest
 from app.prep.structured_llm import complete_structured
 from app.prep.token_budget import MAX_OBJECTIVE_TOKENS, enforce_objective_token_cap, trim_to_tokens
@@ -32,13 +37,6 @@ _LOCAL_CANDIDATE_BLOCK_CAP, _API_CANDIDATE_BLOCK_CAP = 2600, 9000
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]+")
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
-_ANSWER_LEAK_PATTERNS = (
-    re.compile(r"\(\s*(?i:(?:correct\s+)?(?:answer|key)\s*[:=\-]?\s*(?:option\s+|choice\s+)?)[A-E]\s*\)"),
-    re.compile(r"\b(?i:(?:the\s+)?(?:correct\s+)?answer\s*(?:(?:[:=\-]\s*(?:option\s+|choice\s+)?)|(?:is\s+(?:option\s+|choice\s+))))[A-E]\b\.?"),
-    re.compile(r"\b(?i:(?:the\s+)?(?:correct\s+)?answer\s+is\s+)[A-E](?=$|[.,;:)!?])\.?"),
-    re.compile(r"\b(?i:(?:option|choice)\s+)[A-E](?i:\s+is\s+(?:the\s+)?(?:correct|right|answer)\b)[^.;]*[.;]?"),
-    re.compile(r"\b(?i:answer\s*key\s*[:=\-]?\s*)[A-E]\b\.?"),
-)
 _STOPWORDS = _PARSER_STOPWORDS | frozenset({"introduction", "overview", "review", "summary"})
 
 
@@ -53,6 +51,8 @@ class MatchedExamCue(BaseModel):
 class ExamAlignmentPlan(BaseModel):
     exam_slug: str
     exam_title: str
+    exam_slugs: list[str] = Field(default_factory=list)
+    exam_titles: list[str] = Field(default_factory=list)
     alignment_mode: AlignmentMode
     style_profile: ExamStyleProfile
     matched_cues: list[MatchedExamCue] = Field(default_factory=list)
@@ -184,9 +184,15 @@ async def align_exam_to_lecture(
     is_local = llm_provider.provider_id == "local_llama"
     cand_cap, digest_cap, block_cap = _alignment_caps(is_local, ctx_size)
     lecture_text, digest_text = _build_lecture_context(chunks, existing_objectives)
-    candidates = shortlist_exam_candidates(lecture_title, lecture_text, exam.questions, cap=cand_cap)
+    scoped_questions, scope_warn = filter_exam_questions_by_scope(
+        exam, detect_lecture_chapter(lecture_title, lecture_text)
+    )
+    base_warnings = [scope_warn] if scope_warn else []
+    if not scoped_questions:
+        return ExamAlignmentPlan(alignment_mode="style_only", warnings=base_warnings, **base)
+    candidates = shortlist_exam_candidates(lecture_title, lecture_text, scoped_questions, cap=cand_cap)
     if not candidates:
-        return ExamAlignmentPlan(alignment_mode="style_only", **base)
+        return ExamAlignmentPlan(alignment_mode="style_only", warnings=base_warnings, **base)
 
     obj_count = len(existing_objectives) if existing_objectives else max(4, len(chunks))
     max_matches = min(len(candidates), max(MAX_EXAM_ITEMS_PER_OBJECTIVE, obj_count * MAX_EXAM_ITEMS_PER_OBJECTIVE))
@@ -195,12 +201,7 @@ async def align_exam_to_lecture(
         + (f" [tags: {', '.join(q.topic_tags)}]" if q.topic_tags else "")
         for q in candidates
     )
-    user_prompt = (
-        f"LECTURE: {lecture_title}\n\n"
-        f"{trim_to_tokens(digest_text, digest_cap)}\n\n"
-        f"CANDIDATE EXAM QUESTIONS:\n"
-        f"{trim_to_tokens(cand_block, block_cap)}"
-    )
+    user_prompt = f"LECTURE: {lecture_title}\n\n{trim_to_tokens(digest_text, digest_cap)}\n\nCANDIDATE EXAM QUESTIONS:\n{trim_to_tokens(cand_block, block_cap)}"
     try:
         raw = await complete_structured(
             llm_provider,
@@ -210,7 +211,7 @@ async def align_exam_to_lecture(
             context_label=lecture_title, pass_name="exam_align", enable_thinking=False, reasoning_mode=reasoning_mode,
         )
     except ProviderUnavailableError as exc:
-        return ExamAlignmentPlan(alignment_mode="style_only", warnings=[f"Exam alignment fell back to style-only mode: {exc}"], **base)
+        return ExamAlignmentPlan(alignment_mode="style_only", warnings=[*base_warnings, f"Exam alignment fell back to style-only mode: {exc}"], **base)
 
     valid_ids = {q.question_id for q in candidates}
     valid_obj_nums = {o.number for o in existing_objectives} if existing_objectives is not None else None
@@ -232,9 +233,9 @@ async def align_exam_to_lecture(
             break
 
     if not validated:
-        return ExamAlignmentPlan(alignment_mode="style_only", **base)
+        return ExamAlignmentPlan(alignment_mode="style_only", warnings=base_warnings, **base)
     return ExamAlignmentPlan(
-        alignment_mode="matched_questions", matched_cues=validated,
+        alignment_mode="matched_questions", matched_cues=validated, warnings=base_warnings,
         lecture_focus_notes=[n.strip() for n in raw.lecture_focus_notes if n.strip()][:5], **base,
     )
 
@@ -316,21 +317,26 @@ async def build_lecture_exam_alignment(
             continue
         seen_qids.add(q.question_id)
         matched_ids.append(q.question_id)
+        fig_urls, fig_caps = resolve_question_figures(q, exam.index.slug, exam.diagrams)
         assigned[target].append(QuizItem(
             item_id=f"exam-{q.question_id}", format=q.question_type, source="exam_matched",
-            exam_question_id=q.question_id, prompt=q.stem, options=list(q.options), correct_answer=q.correct_answer,
+            exam_question_id=q.question_id, source_exam_slug=q.source_exam_slug or exam.index.slug,
+            prompt=q.stem, options=list(q.options), correct_answer=q.correct_answer,
             rubric=[p for p in (cue.teaching_emphasis.strip(), cue.distractor_trap.strip()) if p],
             explanation_hint=q.explanation_hint or cue.teaching_emphasis.strip(),
+            figure_urls=fig_urls, figure_captions=fig_caps,
         ))
 
     uncovered = [obj for obj in objectives if not assigned[obj.number]]
-    if uncovered and exam.style_profile.dominant_format in ("mcq", "short_answer"):
+    eff_fmt = resolve_effective_style_format(exam)
+    if uncovered and eff_fmt in ("mcq", "short_answer"):
+        eff_style = exam.style_profile if exam.style_profile.dominant_format == eff_fmt else exam.style_profile.model_copy(update={"dominant_format": eff_fmt})
         sem = asyncio.Semaphore(1 if llm_provider.provider_id == "local_llama" else 3)
 
         async def _gen_one(obj: ObjectiveChunk) -> tuple[int, list[QuizItem], str | None]:
             async with sem:
                 try:
-                    items = await _generate_style_quiz_items(obj, exam.style_profile, llm_provider, reasoning_mode)
+                    items = await _generate_style_quiz_items(obj, eff_style, llm_provider, reasoning_mode)
                 except ProviderUnavailableError as exc:
                     return obj.number, [], f"Style quiz failed for objective {obj.number}; fell back to whiteboard quiz: {exc}"
                 if not items:
@@ -347,17 +353,12 @@ async def build_lecture_exam_alignment(
 
     return LectureExamAlignment(
         exam_slug=exam.index.slug, exam_title=exam.index.title,
+        exam_slugs=list(plan.exam_slugs) if plan.exam_slugs else [exam.index.slug],
+        exam_titles=list(plan.exam_titles) if plan.exam_titles else [exam.index.title],
         alignment_mode="matched_questions" if matched_ids else "style_only",
         style_summary=exam.style_profile.style_summary, matched_question_ids=matched_ids,
         objective_quizzes=assigned, updated_at=_utc_now_iso(),
     )
-
-
-def _sanitize_focus_text(text: str) -> str:
-    cleaned = text.strip()
-    for pat in _ANSWER_LEAK_PATTERNS:
-        cleaned = pat.sub("", cleaned)
-    return re.sub(r"\s{2,}", " ", cleaned).strip(" ;,-")
 
 
 def _format_cue_focus(cue: MatchedExamCue) -> str:
