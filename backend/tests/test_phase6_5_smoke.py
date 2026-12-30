@@ -287,7 +287,38 @@ async def test_live_phase6_5_prep_and_turn_smoke(tmp_path: Path) -> None:
         status = manager.start_job(copied_pdf, "W-ch02.pdf", vision_mode="skip")
         final = await manager.wait_for_job(status.job_id)
         assert final.stage == "ready", f"Live prep failed: {final.error}"
+        assert final.lecture_slug
         assert final.stage_timings_ms.get("extract_ms", 999999.0) < 20000.0
         assert final.stage_timings_ms.get("total_prep_ms", 999999.0) < 45000.0
+
+        # Exercise one real-server live turn over WS and verify telemetry.
+        live_sessions = SessionRegistry(live_store)
+        prev_overrides = app.dependency_overrides.copy()
+        app.dependency_overrides[get_session_registry] = lambda: live_sessions
+        app.dependency_overrides[get_ws_provider_registry] = lambda: providers
+        try:
+            with TestClient(app) as client:
+                created = client.post(
+                    "/api/sessions",
+                    json={"lecture_slug": final.lecture_slug, "language": "en"},
+                )
+                assert created.status_code == 200, f"Session create failed: {created.text}"
+                sid = created.json()["session_id"]
+                with client.websocket_connect(f"/ws/session/{sid}") as ws:
+                    assert ws.receive_json()["type"] == "SESSION_STATE"
+                    ws.send_json(
+                        {"type": "USER_TEXT", "text": "Introduce the first objective briefly."}
+                    )
+                    msgs = _receive_until(ws, "TURN_DONE")
+
+            started = next(m for m in msgs if m["type"] == "TURN_STARTED")
+            done = next(m for m in msgs if m["type"] == "TURN_DONE")
+            assert started["turn_seq"] >= 1
+            assert done["timings"]["turn_seq"] == started["turn_seq"]
+            assert done["timings"]["total_ms"] > 0
+            assert done["timings"]["llm_ttft_ms"] is not None
+        finally:
+            app.dependency_overrides.clear()
+            app.dependency_overrides.update(prev_overrides)
     finally:
         await providers.aclose()
