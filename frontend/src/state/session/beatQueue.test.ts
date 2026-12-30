@@ -110,14 +110,14 @@ function createMockBoard(studentElements: StudentBoardElement[] = []): BoardAdap
   getStudentElements: ReturnType<typeof vi.fn>;
 } {
   return {
-    render: vi.fn(),
+    render: vi.fn((_payload, _newIds) => {}),
     serialize: vi.fn(() => ({ type: "excalidraw", version: 2, elements: [], appState: {}, files: {} })),
     restore: vi.fn(() => ({ elements: [], appState: {}, files: {} })),
     isEditingText: vi.fn(() => false),
-    setDrawingMode: vi.fn(),
+    setDrawingMode: vi.fn((_enabled) => {}),
     exportImage: vi.fn(async () => ({ pngBase64: "iVBORw0KGgo=", width: 512, height: 512 })),
     getStudentElements: vi.fn(() => studentElements),
-    clearForQuiz: vi.fn(),
+    clearForQuiz: vi.fn((_starterPayload) => {}),
   };
 }
 

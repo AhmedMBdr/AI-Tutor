@@ -1,5 +1,4 @@
 import { exportToBlob } from "@excalidraw/excalidraw";
-import type { ExcalidrawElement, NonDeleted } from "@excalidraw/excalidraw/element/types";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { ExportedBoardImage } from "../boardAdapter";
 
@@ -79,9 +78,7 @@ export async function exportBoardImage(
   opts?: { maxSidePx?: number },
   deps?: ImageExportDeps,
 ): Promise<ExportedBoardImage | null> {
-  const elements = (api.getSceneElements?.() ?? []).filter(
-    (el): el is NonDeleted<ExcalidrawElement> => !el.isDeleted,
-  );
+  const elements = (api.getSceneElements?.() ?? []).filter((el) => !el.isDeleted);
   if (elements.length === 0) return null;
 
   const maxSidePx = Math.max(1, Math.floor(opts?.maxSidePx ?? DEFAULT_MAX_SIDE_PX));
