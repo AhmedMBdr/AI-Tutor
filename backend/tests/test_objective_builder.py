@@ -489,3 +489,92 @@ def test_exam_focus_block_ignores_stopwords_when_matching_cues():
     )
     assert "banker algorithm" not in unrelated
     assert "TLB hit rate" not in unrelated
+
+
+async def test_build_objectives_runs_pass2_in_parallel_for_remote_and_serial_for_local():
+    import asyncio
+
+    from app.prep.objective_builder import (
+        LOCAL_OBJECTIVE_CONCURRENCY,
+        REMOTE_OBJECTIVE_CONCURRENCY,
+    )
+
+    assert REMOTE_OBJECTIVE_CONCURRENCY == 3
+    assert LOCAL_OBJECTIVE_CONCURRENCY == 1
+
+    outline_titles = [
+        "Process States",
+        "Context Switching",
+        "CPU Scheduling",
+        "Shared Topic",
+        "Shared Topic",
+    ]
+    outline = {
+        "objectives": [
+            {
+                "title": title,
+                "goal": f"Understand {title}.",
+                "parts": [1],
+                "prerequisites": [outline_titles[idx - 1]] if idx > 0 else [],
+            }
+            for idx, title in enumerate(outline_titles)
+        ]
+    }
+
+    class _ConcurrentTrackingLLM(LLMProvider):
+        def __init__(self, provider_id: str) -> None:
+            self._provider_id = provider_id
+            self.in_flight = 0
+            self.peak_concurrency = 0
+            self.objective_prompts: dict[int, str] = {}
+
+        @property
+        def provider_id(self) -> str:
+            return self._provider_id
+
+        async def complete(self, request: LLMRequest, cancel_event=None) -> LLMResponse:
+            user_text = request.messages[1].content
+            if "PART DIGESTS:" in user_text:
+                return LLMResponse(text=json.dumps(outline), completion_tokens=100, model="stub")
+
+            self.in_flight += 1
+            self.peak_concurrency = max(self.peak_concurrency, self.in_flight)
+            try:
+                await asyncio.sleep(0.03)
+                # Extract "OBJECTIVE N OF 5: <title>"
+                header = next(
+                    ln for ln in user_text.splitlines() if ln.startswith("OBJECTIVE ")
+                )
+                num = int(header.split()[1])
+                self.objective_prompts[num] = user_text
+                payload = _raw_objective_payload(outline_titles[num - 1], pages=[num])
+                return LLMResponse(text=json.dumps(payload), completion_tokens=120, model="stub")
+            finally:
+                self.in_flight -= 1
+
+        async def stream(self, request: LLMRequest, cancel_event=None):
+            yield  # pragma: no cover
+
+    remote_llm = _ConcurrentTrackingLLM("openai_compatible")
+    remote_objs = await build_objectives(
+        "# OS Processes\nProcesses, switching, and scheduling.",
+        lecture_title="OS Lecture",
+        llm_provider=remote_llm,
+    )
+    assert 2 <= remote_llm.peak_concurrency <= 3
+    assert [o.number for o in remote_objs] == [1, 2, 3, 4, 5]
+    assert len({o.slug for o in remote_objs}) == 5
+    assert remote_objs[3].slug == "shared-topic"
+    assert remote_objs[4].slug == "shared-topic-2"
+    assert "ALREADY TAUGHT: Process States, Context Switching" in remote_llm.objective_prompts[3]
+
+    local_llm = _ConcurrentTrackingLLM("local_llama")
+    local_objs = await build_objectives(
+        "# OS Processes\nProcesses, switching, and scheduling.",
+        lecture_title="OS Lecture",
+        llm_provider=local_llm,
+    )
+    assert local_llm.peak_concurrency == 1
+    assert [o.number for o in local_objs] == [1, 2, 3, 4, 5]
+    assert len({o.slug for o in local_objs}) == 5
+    assert "ALREADY TAUGHT: Process States, Context Switching" in local_llm.objective_prompts[3]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 import math
 import re
@@ -322,22 +323,27 @@ async def build_lecture_exam_alignment(
             explanation_hint=q.explanation_hint or cue.teaching_emphasis.strip(),
         ))
 
-    use_style_gen = exam.style_profile.dominant_format in ("mcq", "short_answer")
-    for obj in objectives:
-        if assigned[obj.number]:
-            continue
-        if use_style_gen:
-            try:
-                generated = await _generate_style_quiz_items(obj, exam.style_profile, llm_provider, reasoning_mode)
-            except ProviderUnavailableError as exc:
-                plan.warnings.append(f"Style quiz failed for objective {obj.number}; fell back to whiteboard quiz: {exc}")
-                generated = []
-            if generated:
-                assigned[obj.number] = generated
-                continue
-            if not any(f"objective {obj.number}" in w for w in plan.warnings):
-                plan.warnings.append(f"Style quiz returned no items for objective {obj.number}; fell back to whiteboard quiz.")
-        assigned[obj.number] = [_default_whiteboard_item(obj)]
+    uncovered = [obj for obj in objectives if not assigned[obj.number]]
+    if uncovered and exam.style_profile.dominant_format in ("mcq", "short_answer"):
+        sem = asyncio.Semaphore(1 if llm_provider.provider_id == "local_llama" else 3)
+
+        async def _gen_one(obj: ObjectiveChunk) -> tuple[int, list[QuizItem], str | None]:
+            async with sem:
+                try:
+                    items = await _generate_style_quiz_items(obj, exam.style_profile, llm_provider, reasoning_mode)
+                except ProviderUnavailableError as exc:
+                    return obj.number, [], f"Style quiz failed for objective {obj.number}; fell back to whiteboard quiz: {exc}"
+                if not items:
+                    return obj.number, [], f"Style quiz returned no items for objective {obj.number}; fell back to whiteboard quiz."
+                return obj.number, items, None
+
+        for num, items, warning in await asyncio.gather(*(_gen_one(obj) for obj in uncovered)):
+            if warning:
+                plan.warnings.append(warning)
+            assigned[num] = items or [_default_whiteboard_item(obj_by_num[num])]
+    else:
+        for obj in uncovered:
+            assigned[obj.number] = [_default_whiteboard_item(obj)]
 
     return LectureExamAlignment(
         exam_slug=exam.index.slug, exam_title=exam.index.title,

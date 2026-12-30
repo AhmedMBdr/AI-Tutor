@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import TYPE_CHECKING
 
@@ -24,6 +25,8 @@ PREP_ENABLE_THINKING: bool = False
 MAX_EXPAND_MATERIAL_TOKENS: int = 2600
 OUTLINE_MAX_TOKENS: int = 800
 OBJECTIVE_MAX_TOKENS: int = 1600
+REMOTE_OBJECTIVE_CONCURRENCY: int = 3
+LOCAL_OBJECTIVE_CONCURRENCY: int = 1
 
 _HEADING_LINE_RE = re.compile(r"^#{1,6}\s+")
 _BOLD_TERM_RE = re.compile(r"\*\*[^*]+\*\*")
@@ -272,6 +275,7 @@ async def build_objectives(
     max_objective_tokens: int = MAX_OBJECTIVE_TOKENS,
     exam_plan: ExamAlignmentPlan | None = None,
     reasoning_mode: ReasoningMode | None = None,
+    max_concurrency: int | None = None,
 ) -> list[ObjectiveChunk]:
     chunks = _chunk_markdown(grounded_markdown, max_chunk_tokens)
     outline = await build_outline(
@@ -282,23 +286,38 @@ async def build_objectives(
         reasoning_mode=reasoning_mode,
     )
     total = len(outline.objectives)
-    already_taught: list[str] = []
+    concurrency = (
+        max(1, max_concurrency)
+        if max_concurrency is not None
+        else (
+            LOCAL_OBJECTIVE_CONCURRENCY
+            if llm_provider.provider_id == "local_llama"
+            else REMOTE_OBJECTIVE_CONCURRENCY
+        )
+    )
+    sem = asyncio.Semaphore(concurrency)
+
+    async def _expand_one(idx: int, item: OutlineItem) -> ObjectiveChunk:
+        async with sem:
+            return await expand_objective(
+                item,
+                number=idx + 1,
+                total=total,
+                chunks=chunks,
+                already_taught=[o.title for o in outline.objectives[:idx]],
+                lecture_title=lecture_title,
+                llm_provider=llm_provider,
+                max_objective_tokens=max_objective_tokens,
+                exam_plan=exam_plan,
+                reasoning_mode=reasoning_mode,
+            )
+
+    expanded = await asyncio.gather(
+        *(_expand_one(idx, item) for idx, item in enumerate(outline.objectives))
+    )
     used_slugs: set[str] = set()
     objectives: list[ObjectiveChunk] = []
-
-    for number, item in enumerate(outline.objectives, start=1):
-        obj = await expand_objective(
-            item,
-            number=number,
-            total=total,
-            chunks=chunks,
-            already_taught=already_taught,
-            lecture_title=lecture_title,
-            llm_provider=llm_provider,
-            max_objective_tokens=max_objective_tokens,
-            exam_plan=exam_plan,
-            reasoning_mode=reasoning_mode,
-        )
+    for obj in expanded:
         base_slug = obj.slug or slugify(obj.title)
         unique_slug, suffix = base_slug, 2
         while unique_slug in used_slugs:
@@ -307,7 +326,6 @@ async def build_objectives(
         used_slugs.add(unique_slug)
         if unique_slug != obj.slug:
             obj = obj.model_copy(update={"slug": unique_slug})
-        already_taught.append(obj.title)
         objectives.append(obj)
 
     return objectives

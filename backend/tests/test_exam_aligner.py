@@ -909,3 +909,101 @@ async def test_exam_aligner_scales_caps_by_ctx_size_and_skips_zero_overlap_stage
     assert len(zero_overlap_llm.requests) == 0
     assert plan.alignment_mode == "style_only"
     assert plan.matched_cues == []
+
+
+@pytest.mark.asyncio
+async def test_finalize_upload_alignment_parallelizes_style_quiz_generation_for_remote() -> None:
+    from app.prep.exam_align_jobs import finalize_upload_alignment
+
+    exam = _make_os_mock_exam()
+    objectives = [
+        enforce_objective_token_cap(
+            ObjectiveChunk(
+                number=i,
+                slug=f"obj-topic-{i}",
+                title=f"OS Topic {i}",
+                concepts_md=f"Core concepts for topic {i}.",
+                worked_example=f"Worked example {i}.",
+                quiz_prompt=f"Draw concept {i}.",
+                quiz_rubric=[f"Explains topic {i}"],
+            )
+        )
+        for i in range(1, 5)
+    ]
+
+    class _ConcurrentQuizLLM(LLMProvider):
+        def __init__(self, provider_id: str) -> None:
+            self._provider_id = provider_id
+            self.in_flight = 0
+            self.peak_concurrency = 0
+
+        @property
+        def provider_id(self) -> str:
+            return self._provider_id
+
+        async def complete(
+            self, request: LLMRequest, cancel_event: asyncio.Event | None = None
+        ) -> LLMResponse:
+            self.in_flight += 1
+            self.peak_concurrency = max(self.peak_concurrency, self.in_flight)
+            try:
+                await asyncio.sleep(0.03)
+                payload = {
+                    "items": [
+                        {
+                            "format": "mcq",
+                            "prompt": "Which statement is accurate?",
+                            "options": [
+                                {"label": "A", "text": "Option A"},
+                                {"label": "B", "text": "Option B"},
+                                {"label": "C", "text": "Option C"},
+                                {"label": "D", "text": "Option D"},
+                            ],
+                            "correct_answer": "A",
+                            "rubric": ["Identifies Option A"],
+                            "explanation_hint": "Option A is correct.",
+                        }
+                    ]
+                }
+                return LLMResponse(text=json.dumps(payload), completion_tokens=80, model="stub")
+            finally:
+                self.in_flight -= 1
+
+        def stream(
+            self, request: LLMRequest, cancel_event: asyncio.Event | None = None
+        ) -> AsyncIterator[LLMStreamChunk]:
+            raise NotImplementedError
+
+    remote_plan = ExamAlignmentPlan(
+        exam_slug=exam.index.slug,
+        exam_title=exam.index.title,
+        alignment_mode="style_only",
+        style_profile=exam.style_profile,
+    )
+    remote_llm = _ConcurrentQuizLLM("openai_compatible")
+    alignment, _patched, _warnings = await finalize_upload_alignment(
+        exam=exam,
+        plan=remote_plan,
+        objectives=objectives,
+        llm_provider=remote_llm,
+    )
+    assert 2 <= remote_llm.peak_concurrency <= 3
+    assert set(alignment.objective_quizzes.keys()) == {1, 2, 3, 4}
+    for num in (1, 2, 3, 4):
+        assert alignment.objective_quizzes[num][0].source == "exam_style_generated"
+
+    local_plan = ExamAlignmentPlan(
+        exam_slug=exam.index.slug,
+        exam_title=exam.index.title,
+        alignment_mode="style_only",
+        style_profile=exam.style_profile,
+    )
+    local_llm = _ConcurrentQuizLLM("local_llama")
+    local_alignment, _, _ = await finalize_upload_alignment(
+        exam=exam,
+        plan=local_plan,
+        objectives=objectives,
+        llm_provider=local_llm,
+    )
+    assert local_llm.peak_concurrency == 1
+    assert set(local_alignment.objective_quizzes.keys()) == {1, 2, 3, 4}

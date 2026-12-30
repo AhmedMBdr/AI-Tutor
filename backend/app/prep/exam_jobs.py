@@ -10,7 +10,7 @@ import uuid
 from pydantic import BaseModel, Field
 
 from app.config import SettingsStore
-from app.prep.exam_parser import parse_and_profile_exam
+from app.prep.exam_parser import parse_exam_questions, profile_exam_style
 from app.prep.jobs import (
     ExtractorFn,
     _hash_file_sha256,
@@ -64,6 +64,10 @@ class ExamJobManager:
         self._max_jobs = max_jobs
         self._jobs: dict[str, ExamJobStatus] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
+
+    def _update_job(self, job_id: str, **updates: object) -> None:
+        if job_id in self._jobs:
+            self._jobs[job_id] = self._jobs[job_id].model_copy(update=updates)
 
     def _evict_if_needed(self) -> None:
         while len(self._jobs) >= self._max_jobs:
@@ -148,26 +152,36 @@ class ExamJobManager:
             )
             timer.stop("extract_ms")
 
-            self._jobs[job_id] = self._jobs[job_id].model_copy(
-                update={"stage": "parsing_questions", "progress": 0.5}
+            llm = self._registry.get_llm()
+            prep_reasoning = (
+                "off"
+                if llm.provider_id == "local_llama"
+                else settings.providers.prep_reasoning_mode
             )
+            self._update_job(job_id, stage="parsing_questions", progress=0.5)
             timer.start("parse_profile_ms")
-            questions, style_profile, warnings = await parse_and_profile_exam(
+            questions, warnings = await parse_exam_questions(
                 extraction.markdown,
                 exam_title=exam_title,
-                llm_provider=self._registry.get_llm(),
+                llm_provider=llm,
+                reasoning_mode=prep_reasoning,
+            )
+            self._update_job(
+                job_id,
+                stage="profiling_style",
+                progress=0.75,
+                question_count=len(questions),
+                warnings=list(warnings),
+            )
+            style_profile = await profile_exam_style(
+                questions,
+                exam_title=exam_title,
+                llm_provider=llm,
+                reasoning_mode=prep_reasoning,
+                warnings_out=warnings,
             )
             timer.stop("parse_profile_ms")
             log_prep_timings(logger, f"exam:{slug}", timer.as_dict())
-
-            self._jobs[job_id] = self._jobs[job_id].model_copy(
-                update={
-                    "stage": "profiling_style",
-                    "progress": 0.85,
-                    "question_count": len(questions),
-                    "warnings": warnings,
-                }
-            )
 
             now = _utc_now_iso()
             index = ExamIndex(

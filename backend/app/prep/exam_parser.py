@@ -156,23 +156,24 @@ def parse_exam_deterministically(markdown: str) -> tuple[list[ExamQuestion], lis
     last_num: int | None = None
     active_num: int | None = None
     active_options: list[ExamOption] = []
+    section_changed = section_restarted = False
+    used_nums: set[int] = set()
 
     def _flush() -> None:
         nonlocal active_num, active_section, active_stem, active_options, active_inline_ans
         if active_num is None:
             return
         stem, section = active_stem.strip(), active_section.strip()
+        q_num = (max(used_nums, default=0) + 1) if (section_restarted or active_num in used_nums) else active_num
+        used_nums.add(q_num)
         q_type: QuizFormat = (
             "mcq" if len(active_options) >= 2 else ("whiteboard_draw" if _WHITEBOARD_RE.search(stem) else "short_answer")
         )
-        questions.append(
-            ExamQuestion(
-                question_id=f"q-{active_num:03d}", number=active_num, section_hint=section,
-                question_type=q_type, stem=stem, options=active_options,
-                correct_answer=answer_key.get(active_num, active_inline_ans),
-                topic_tags=_extract_topic_tags(section, stem),
-            )
-        )
+        questions.append(ExamQuestion(
+            question_id=f"q-{q_num:03d}", number=q_num, section_hint=section, question_type=q_type,
+            stem=stem, options=active_options, correct_answer=answer_key.get(q_num, active_inline_ans),
+            topic_tags=_extract_topic_tags(section, stem),
+        ))
         active_num, active_section, active_stem, active_options, active_inline_ans = None, "", "", [], ""
 
     for raw in body_lines:
@@ -181,12 +182,16 @@ def parse_exam_deterministically(markdown: str) -> tuple[list[ExamQuestion], lis
             continue
         if (section_header := _match_section_header(stripped)) is not None:
             _flush()
-            current_section = section_header
+            current_section, section_changed = section_header, True
             continue
         if q_match := _QUESTION_START_RE.match(stripped):
             num = int(q_match.group(1))
-            if (1 <= num <= 200) if last_num is None else (last_num < num <= last_num + 5):
+            is_restart = section_changed and num == 1 and last_num is not None
+            if is_restart or ((1 <= num <= 200) if last_num is None else (last_num < num <= last_num + 5)):
                 _flush()
+                if is_restart:
+                    section_restarted = True
+                section_changed = False
                 last_num = active_num = num
                 active_section, active_stem = current_section, q_match.group(2).strip()
                 continue
@@ -210,11 +215,7 @@ def parse_exam_deterministically(markdown: str) -> tuple[list[ExamQuestion], lis
 
 
 async def parse_exam_with_llm(
-    markdown: str,
-    *,
-    exam_title: str,
-    llm_provider: LLMProvider,
-    reasoning_mode: ReasoningMode | None = None,
+    markdown: str, *, exam_title: str, llm_provider: LLMProvider, reasoning_mode: ReasoningMode | None = None
 ) -> list[ExamQuestion]:
     system_prompt = load_prompt("prep_exam_parse")
     chunks = [c for c in _chunk_markdown(markdown, LLM_PARSE_CHUNK_TOKENS) if c.strip()]
@@ -306,10 +307,7 @@ def _build_deterministic_style_profile(questions: list[ExamQuestion], exam_title
 
 
 async def _profile_exam_style_with_warnings(
-    questions: list[ExamQuestion],
-    *,
-    exam_title: str,
-    llm_provider: LLMProvider | None,
+    questions: list[ExamQuestion], *, exam_title: str, llm_provider: LLMProvider | None,
     reasoning_mode: ReasoningMode | None = None,
 ) -> tuple[ExamStyleProfile, list[str]]:
     base = _build_deterministic_style_profile(questions, exam_title)
@@ -356,25 +354,20 @@ async def _profile_exam_style_with_warnings(
 
 
 async def profile_exam_style(
-    questions: list[ExamQuestion],
-    *,
-    exam_title: str,
-    llm_provider: LLMProvider | None,
-    reasoning_mode: ReasoningMode | None = None,
+    questions: list[ExamQuestion], *, exam_title: str, llm_provider: LLMProvider | None,
+    reasoning_mode: ReasoningMode | None = None, warnings_out: list[str] | None = None,
 ) -> ExamStyleProfile:
-    profile, _ = await _profile_exam_style_with_warnings(
+    profile, style_warnings = await _profile_exam_style_with_warnings(
         questions, exam_title=exam_title, llm_provider=llm_provider, reasoning_mode=reasoning_mode
     )
+    if warnings_out is not None:
+        warnings_out.extend(style_warnings)
     return profile
 
 
-async def parse_and_profile_exam(
-    markdown: str,
-    *,
-    exam_title: str,
-    llm_provider: LLMProvider | None,
-    reasoning_mode: ReasoningMode | None = None,
-) -> tuple[list[ExamQuestion], ExamStyleProfile, list[str]]:
+async def parse_exam_questions(
+    markdown: str, *, exam_title: str, llm_provider: LLMProvider | None, reasoning_mode: ReasoningMode | None = None
+) -> tuple[list[ExamQuestion], list[str]]:
     questions, warnings = parse_exam_deterministically(markdown)
     if len(questions) < 2:
         if llm_provider is not None:
@@ -383,12 +376,20 @@ async def parse_and_profile_exam(
                     markdown, exam_title=exam_title, llm_provider=llm_provider, reasoning_mode=reasoning_mode
                 )
                 if llm_questions:
-                    questions, warnings = llm_questions, []
+                    return llm_questions, []
             except ProviderUnavailableError as exc:
                 warnings.append(f"LLM exam parser unavailable; kept deterministic results: {exc}")
         else:
             warnings.append("Fewer than 2 questions parsed deterministically and no LLM provider configured.")
+    return questions, warnings
 
+
+async def parse_and_profile_exam(
+    markdown: str, *, exam_title: str, llm_provider: LLMProvider | None, reasoning_mode: ReasoningMode | None = None
+) -> tuple[list[ExamQuestion], ExamStyleProfile, list[str]]:
+    questions, warnings = await parse_exam_questions(
+        markdown, exam_title=exam_title, llm_provider=llm_provider, reasoning_mode=reasoning_mode
+    )
     style_profile, style_warnings = await _profile_exam_style_with_warnings(
         questions, exam_title=exam_title, llm_provider=llm_provider, reasoning_mode=reasoning_mode
     )

@@ -456,3 +456,50 @@ D) Delta
     assert questions[2].correct_answer == "C++ templates instantiate at compile time."
     assert questions[3].correct_answer == "A 2-level page table reduces memory overhead."
     assert questions[4].correct_answer == "D"
+
+
+def test_deterministic_parser_handles_section_numbering_restart() -> None:
+    markdown = """
+## Part 1: Processes
+1. What structure stores a process's CPU registers during a context switch?
+A) Page Table
+B) Process Control Block
+C) Translation Lookaside Buffer
+D) Inode Table
+
+2. Which system call creates a duplicate child process in POSIX?
+A) exec()
+B) wait()
+C) fork()
+D) exit()
+
+## Part 2: Memory
+1. Which hardware cache accelerates virtual-to-physical page translation?
+A) TLB
+B) DMA
+C) ALU
+D) PIC
+
+2. What happens when a process accesses a page not currently in physical RAM?
+A) Context switch
+B) Page fault
+C) Deadlock
+D) Bus error
+""".strip()
+
+    questions, _warnings = parse_exam_deterministically(markdown)
+
+    assert len(questions) == 4
+    assert len({q.question_id for q in questions}) == 4
+    assert [q.question_id for q in questions] == ["q-001", "q-002", "q-003", "q-004"]
+    assert [q.section_hint for q in questions] == [
+        "Part 1: Processes",
+        "Part 1: Processes",
+        "Part 2: Memory",
+        "Part 2: Memory",
+    ]
+    assert "fork" in questions[1].stem or "duplicate child process" in questions[1].stem
+    assert "virtual-to-physical" not in questions[1].stem
+    assert "virtual-to-physical" in questions[2].stem
+    assert "not currently in physical RAM" in questions[3].stem
+    assert all(q.question_type == "mcq" and len(q.options) == 4 for q in questions)
