@@ -327,14 +327,96 @@ async def test_openai_compatible_thinking_exhaustion_retries_with_higher_budget_
     recovering = _ThinkingCloudProvider(fail_both=False)
     objs = await build_objectives("# CPU\nPerformance factors.", lecture_title="4.1", llm_provider=recovering)
     assert len(objs) == 1
-    assert recovering.calls[0].max_tokens >= 4096
-    assert recovering.calls[1].max_tokens >= 4096
-    assert recovering.calls[2].max_tokens > recovering.calls[1].max_tokens
+    assert recovering.calls[0].max_tokens == 800
+    assert recovering.calls[1].max_tokens == 1600
+    assert recovering.calls[2].max_tokens == 1600 + 1024
     assert recovering.calls[2].response_format == {"type": "json_object"}
 
     exhausted = _ThinkingCloudProvider(fail_both=True)
     with pytest.raises(ProviderUnavailableError, match="thinking tokens exhausted"):
         await build_objectives("# CPU\nPerformance factors.", lecture_title="4.1", llm_provider=exhausted)
+
+
+async def test_structured_llm_no_longer_forces_4096_for_remote_with_reasoning_control():
+    from pydantic import BaseModel, ConfigDict
+
+    from app.prep.structured_llm import complete_structured
+    from app.providers.base import ChatMessage
+
+    class _Simple(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        ok: bool
+
+    class _RemoteStub(LLMProvider):
+        def __init__(self, responses: list[LLMResponse]):
+            self._responses = list(responses)
+            self.calls: list[LLMRequest] = []
+
+        @property
+        def provider_id(self) -> str:
+            return "openai_compatible"
+
+        async def complete(self, request: LLMRequest, cancel_event=None) -> LLMResponse:
+            self.calls.append(request)
+            return self._responses.pop(0)
+
+        async def stream(self, request: LLMRequest, cancel_event=None):
+            yield  # pragma: no cover
+
+    # Normal call sends exact max_tokens=800 (never forced to 4096) and forwards reasoning_mode
+    normal_llm = _RemoteStub([LLMResponse(text='{"ok": true}', completion_tokens=10, model="qwen4")])
+    res = await complete_structured(
+        normal_llm,
+        [ChatMessage(role="user", content="ping")],
+        max_tokens=800,
+        schema_name="simple",
+        model_cls=_Simple,
+        context_label="test",
+        pass_name="simple",
+        reasoning_mode="low",
+    )
+    assert res.ok is True
+    assert normal_llm.calls[0].max_tokens == 800
+    assert normal_llm.calls[0].reasoning_mode == "low"
+
+    # Empty response with had_think_leak=True bumps by +1024 only on retry (capped at 4096)
+    leak_llm = _RemoteStub(
+        [
+            LLMResponse(text="", completion_tokens=800, had_think_leak=True, model="qwen4"),
+            LLMResponse(text='{"ok": true}', completion_tokens=20, model="qwen4"),
+        ]
+    )
+    res2 = await complete_structured(
+        leak_llm,
+        [ChatMessage(role="user", content="ping")],
+        max_tokens=800,
+        schema_name="simple",
+        model_cls=_Simple,
+        context_label="test",
+        pass_name="simple",
+        reasoning_mode="low",
+    )
+    assert res2.ok is True
+    assert [c.max_tokens for c in leak_llm.calls] == [800, 1824]
+
+    # Empty response WITHOUT had_think_leak does NOT bump max_tokens
+    non_leak_llm = _RemoteStub(
+        [
+            LLMResponse(text="", completion_tokens=0, had_think_leak=False, model="qwen4"),
+            LLMResponse(text='{"ok": true}', completion_tokens=20, model="qwen4"),
+        ]
+    )
+    res3 = await complete_structured(
+        non_leak_llm,
+        [ChatMessage(role="user", content="ping")],
+        max_tokens=800,
+        schema_name="simple",
+        model_cls=_Simple,
+        context_label="test",
+        pass_name="simple",
+    )
+    assert res3.ok is True
+    assert [c.max_tokens for c in non_leak_llm.calls] == [800, 800]
 
 
 def test_extract_json_object_repairs_common_llm_json_quirks():

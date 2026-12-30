@@ -711,3 +711,30 @@ def test_whiteboard_missing_canvas_with_vision_available_uses_empty_snapshot_pro
     assert "unavailable" not in res.prompt.lower()
     assert "empty" in res.prompt.lower() or "snapshot" in res.prompt.lower()
     assert len(vision.requests) == 0
+
+
+def test_vision_empty_content_triggers_verbal_fallback_not_silent_fail() -> None:
+    obj = _sample_objective(1)
+    item = QuizItem(
+        item_id="obj-01-wb-empty-resp",
+        format="whiteboard_draw",
+        source="default_whiteboard",
+        prompt="Draw the shell-to-kernel interaction.",
+        rubric=["Shows User -> Shell -> Kernel"],
+    )
+
+    for raw_text in ("", "   ", "<think>Exhausted thinking tokens with no final answer.</think>"):
+        vision = FakeVision([raw_text])
+        res = asyncio.run(
+            grade_quiz_submission(
+                item=item,
+                objective=obj,
+                language="en",
+                llm_provider=FakeLLM([]),
+                vision_provider=vision,
+                canvas_png_bytes=b"\x89PNG\r\n\x1a\nfake",
+            )
+        )
+        assert isinstance(res, NeedsVerbalFallback), f"Expected NeedsVerbalFallback for raw={raw_text!r}, got {res!r}"
+        assert res.item_id == item.item_id
+        assert "empty" in res.reason.lower()

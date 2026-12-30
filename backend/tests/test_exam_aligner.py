@@ -281,7 +281,8 @@ def test_shortlist_ranks_ch02_questions_within_local_cap_15() -> None:
         exam.questions,
         cap=API_ALIGNMENT_CANDIDATE_CAP,
     )
-    assert len(api_candidates) == 60
+    assert 4 <= len(api_candidates) <= API_ALIGNMENT_CANDIDATE_CAP
+    assert len(api_candidates) < len(exam.questions)
     assert {"q-057", "q-058", "q-059", "q-060"}.issubset(
         {q.question_id for q in api_candidates[:10]}
     )
@@ -847,3 +848,64 @@ async def test_fresh_upload_alignment_clears_unverified_target_objective_number(
     assert len(plan.matched_cues) == 1
     assert plan.matched_cues[0].question_id == "q-057"
     assert plan.matched_cues[0].target_objective_number is None
+
+
+@pytest.mark.asyncio
+async def test_exam_aligner_scales_caps_by_ctx_size_and_skips_zero_overlap_stage2() -> None:
+    exam = _make_os_mock_exam()
+    # Give every question overlap with Ch2 so all 60 score > 0
+    overlapping_questions = [
+        q.model_copy(update={"stem": f"{q.stem} kernel system calls memory variant {q.number}."})
+        for q in exam.questions
+    ]
+    overlapping_exam = exam.model_copy(update={"questions": overlapping_questions})
+
+    # 1. Remote openai_compatible with ctx_size=6144 uses small cap (<= 15 candidates)
+    small_ctx_llm = FakeLLM(
+        [json.dumps({"matched_questions": [], "lecture_focus_notes": []})],
+        provider_id="openai_compatible",
+    )
+    await align_exam_to_lecture(
+        overlapping_exam,
+        lecture_title="Chapter 2: Operating-System Structures",
+        chunks=_ch2_lecture_chunks(),
+        llm_provider=small_ctx_llm,
+        ctx_size=6144,
+    )
+    assert len(small_ctx_llm.requests) == 1
+    small_prompt = small_ctx_llm.requests[0].messages[1].content
+    included_small = [q.question_id for q in overlapping_questions if f"[{q.question_id}]" in small_prompt]
+    assert 1 <= len(included_small) <= LOCAL_ALIGNMENT_CANDIDATE_CAP
+
+    # 2. Remote openai_compatible with ctx_size=16384 uses large cap (all 60 candidates)
+    large_ctx_llm = FakeLLM(
+        [json.dumps({"matched_questions": [], "lecture_focus_notes": []})],
+        provider_id="openai_compatible",
+    )
+    await align_exam_to_lecture(
+        overlapping_exam,
+        lecture_title="Chapter 2: Operating-System Structures",
+        chunks=_ch2_lecture_chunks(),
+        llm_provider=large_ctx_llm,
+        ctx_size=16384,
+    )
+    assert len(large_ctx_llm.requests) == 1
+    large_prompt = large_ctx_llm.requests[0].messages[1].content
+    included_large = [q.question_id for q in overlapping_questions if f"[{q.question_id}]" in large_prompt]
+    assert len(included_large) == 60
+
+    # 3. Zero-overlap lecture (Greedy Algorithms vs 60-Q OS exam) skips Stage 2 even on remote ctx_size=16384
+    greedy_chunks = [
+        "# Greedy Algorithms\n\nActivity selection and **Huffman coding** use the **greedy choice property** and **optimal substructure**."
+    ]
+    zero_overlap_llm = FakeLLM([], provider_id="openai_compatible")
+    plan = await align_exam_to_lecture(
+        exam,
+        lecture_title="Greedy Algorithms",
+        chunks=greedy_chunks,
+        llm_provider=zero_overlap_llm,
+        ctx_size=16384,
+    )
+    assert len(zero_overlap_llm.requests) == 0
+    assert plan.alignment_mode == "style_only"
+    assert plan.matched_cues == []

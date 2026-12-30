@@ -13,7 +13,7 @@ from app.prep.token_budget import (
     trim_to_tokens,
 )
 from app.prompts import render_prompt
-from app.providers.base import ChatMessage, LLMProvider
+from app.providers.base import ChatMessage, LLMProvider, ReasoningMode
 from app.vault.manager import slugify
 from app.vault.models import ObjectiveChunk, TeachingStep, sync_visual_sequence
 
@@ -168,6 +168,7 @@ async def build_outline(
     lecture_title: str,
     llm_provider: LLMProvider,
     exam_plan: ExamAlignmentPlan | None = None,
+    reasoning_mode: ReasoningMode | None = None,
 ) -> LessonOutline:
     system_prompt = render_prompt(
         "prep_outline", min_objectives=3 if len(chunks) == 1 else 1, max_objectives=8
@@ -190,6 +191,7 @@ async def build_outline(
         context_label=lecture_title,
         pass_name="outline",
         enable_thinking=PREP_ENABLE_THINKING,
+        reasoning_mode=reasoning_mode,
     )
 
 
@@ -204,6 +206,7 @@ async def expand_objective(
     llm_provider: LLMProvider,
     max_objective_tokens: int,
     exam_plan: ExamAlignmentPlan | None = None,
+    reasoning_mode: ReasoningMode | None = None,
 ) -> ObjectiveChunk:
     system_prompt = render_prompt("prep_objective", max_tokens=max_objective_tokens)
     material = expand_material(chunks, item.parts, number)
@@ -231,6 +234,7 @@ async def expand_objective(
         context_label=lecture_title,
         pass_name=f"objective {number}",
         enable_thinking=PREP_ENABLE_THINKING,
+        reasoning_mode=reasoning_mode,
     )
     title = raw.title.strip() or item.title.strip() or f"Objective {number}"
     steps = [
@@ -267,6 +271,7 @@ async def build_objectives(
     max_chunk_tokens: int = 2600,
     max_objective_tokens: int = MAX_OBJECTIVE_TOKENS,
     exam_plan: ExamAlignmentPlan | None = None,
+    reasoning_mode: ReasoningMode | None = None,
 ) -> list[ObjectiveChunk]:
     chunks = _chunk_markdown(grounded_markdown, max_chunk_tokens)
     outline = await build_outline(
@@ -274,6 +279,7 @@ async def build_objectives(
         lecture_title=lecture_title,
         llm_provider=llm_provider,
         exam_plan=exam_plan,
+        reasoning_mode=reasoning_mode,
     )
     total = len(outline.objectives)
     already_taught: list[str] = []
@@ -291,6 +297,7 @@ async def build_objectives(
             llm_provider=llm_provider,
             max_objective_tokens=max_objective_tokens,
             exam_plan=exam_plan,
+            reasoning_mode=reasoning_mode,
         )
         base_slug = obj.slug or slugify(obj.title)
         unique_slug, suffix = base_slug, 2

@@ -12,7 +12,7 @@ from app.prep.objective_builder import chunk_digest
 from app.prep.structured_llm import complete_structured
 from app.prep.token_budget import MAX_OBJECTIVE_TOKENS, enforce_objective_token_cap, trim_to_tokens
 from app.prompts import render_prompt
-from app.providers.base import ChatMessage, LLMProvider
+from app.providers.base import ChatMessage, LLMProvider, ReasoningMode
 from app.providers.errors import ProviderUnavailableError
 from app.vault.exam_models import (
     AlignmentMode, ExamDocument, ExamOption, ExamQuestion, ExamStyleProfile,
@@ -26,7 +26,7 @@ MAX_EXAM_ITEMS_PER_OBJECTIVE: int = 3
 
 _ALIGN_MAX_TOKENS, _STYLE_QUIZ_MAX_TOKENS = 1000, 900
 _LOCAL_DIGEST_CAP, _API_DIGEST_CAP = 1600, 2800
-_LOCAL_CANDIDATE_BLOCK_CAP, _API_CANDIDATE_BLOCK_CAP = 2400, 9000
+_LOCAL_CANDIDATE_BLOCK_CAP, _API_CANDIDATE_BLOCK_CAP = 2600, 9000
 
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]+")
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
@@ -146,11 +146,19 @@ def shortlist_exam_candidates(
     scored: list[tuple[float, int, ExamQuestion]] = []
     for idx, (q, (stem_t, tag_t, hint_t)) in enumerate(zip(questions, q_tokens)):
         score = _sum_w(stem_t) + 1.2 * _sum_w(tag_t) + 0.5 * _sum_w(hint_t)
-        if n_docs > cap and score <= 0.0:
+        if score <= 0.0:
             continue
         scored.append((score, idx, q))
     scored.sort(key=lambda item: (-item[0], item[1]))
     return [q for _, _, q in scored[:cap]]
+
+
+def _alignment_caps(is_local: bool, ctx_size: int | None) -> tuple[int, int, int]:
+    if is_local or (ctx_size is not None and ctx_size <= 8192):
+        return LOCAL_ALIGNMENT_CANDIDATE_CAP, _LOCAL_DIGEST_CAP, _LOCAL_CANDIDATE_BLOCK_CAP
+    if ctx_size is not None and ctx_size < 16384:
+        return 30, 2200, 5200
+    return API_ALIGNMENT_CANDIDATE_CAP, _API_DIGEST_CAP, _API_CANDIDATE_BLOCK_CAP
 
 
 def _build_lecture_context(chunks: list[str], existing_objectives: list[ObjectiveChunk] | None) -> tuple[str, str]:
@@ -166,17 +174,16 @@ def _build_lecture_context(chunks: list[str], existing_objectives: list[Objectiv
 async def align_exam_to_lecture(
     exam: ExamDocument, *, lecture_title: str, chunks: list[str], llm_provider: LLMProvider,
     mode: Literal["auto", "style_only"] = "auto", existing_objectives: list[ObjectiveChunk] | None = None,
+    ctx_size: int | None = None, reasoning_mode: ReasoningMode | None = None,
 ) -> ExamAlignmentPlan:
     base = dict(exam_slug=exam.index.slug, exam_title=exam.index.title, style_profile=exam.style_profile)
     if mode == "style_only" or not exam.questions:
         return ExamAlignmentPlan(alignment_mode="style_only", **base)
 
     is_local = llm_provider.provider_id == "local_llama"
+    cand_cap, digest_cap, block_cap = _alignment_caps(is_local, ctx_size)
     lecture_text, digest_text = _build_lecture_context(chunks, existing_objectives)
-    candidates = shortlist_exam_candidates(
-        lecture_title, lecture_text, exam.questions,
-        cap=LOCAL_ALIGNMENT_CANDIDATE_CAP if is_local else API_ALIGNMENT_CANDIDATE_CAP,
-    )
+    candidates = shortlist_exam_candidates(lecture_title, lecture_text, exam.questions, cap=cand_cap)
     if not candidates:
         return ExamAlignmentPlan(alignment_mode="style_only", **base)
 
@@ -189,9 +196,9 @@ async def align_exam_to_lecture(
     )
     user_prompt = (
         f"LECTURE: {lecture_title}\n\n"
-        f"{trim_to_tokens(digest_text, _LOCAL_DIGEST_CAP if is_local else _API_DIGEST_CAP)}\n\n"
+        f"{trim_to_tokens(digest_text, digest_cap)}\n\n"
         f"CANDIDATE EXAM QUESTIONS:\n"
-        f"{trim_to_tokens(cand_block, _LOCAL_CANDIDATE_BLOCK_CAP if is_local else _API_CANDIDATE_BLOCK_CAP)}"
+        f"{trim_to_tokens(cand_block, block_cap)}"
     )
     try:
         raw = await complete_structured(
@@ -199,7 +206,7 @@ async def align_exam_to_lecture(
             [ChatMessage(role="system", content=render_prompt("prep_exam_align", max_matches=max_matches)),
              ChatMessage(role="user", content=user_prompt)],
             max_tokens=_ALIGN_MAX_TOKENS, schema_name="exam_alignment", model_cls=_RawExamAlignmentResult,
-            context_label=lecture_title, pass_name="exam_align", enable_thinking=False,
+            context_label=lecture_title, pass_name="exam_align", enable_thinking=False, reasoning_mode=reasoning_mode,
         )
     except ProviderUnavailableError as exc:
         return ExamAlignmentPlan(alignment_mode="style_only", warnings=[f"Exam alignment fell back to style-only mode: {exc}"], **base)
@@ -250,7 +257,8 @@ def _default_whiteboard_item(obj: ObjectiveChunk) -> QuizItem:
 
 
 async def _generate_style_quiz_items(
-    obj: ObjectiveChunk, style: ExamStyleProfile, llm_provider: LLMProvider
+    obj: ObjectiveChunk, style: ExamStyleProfile, llm_provider: LLMProvider,
+    reasoning_mode: ReasoningMode | None = None,
 ) -> list[QuizItem]:
     dominant = style.dominant_format
     option_count = style.option_count if (dominant == "mcq" and style.option_count >= 2) else (4 if dominant == "mcq" else 0)
@@ -268,7 +276,8 @@ async def _generate_style_quiz_items(
         llm_provider,
         [ChatMessage(role="system", content=sys_prompt), ChatMessage(role="user", content=user_prompt)],
         max_tokens=_STYLE_QUIZ_MAX_TOKENS, schema_name="quiz_style_items", model_cls=_RawGeneratedQuizBatch,
-        context_label=obj.title, pass_name=f"quiz_style_obj_{obj.number}", enable_thinking=False,
+        context_label=obj.title, pass_name=f"quiz_style_obj_{obj.number}",
+        enable_thinking=False, reasoning_mode=reasoning_mode,
     )
     items: list[QuizItem] = []
     for idx, entry in enumerate(raw.items[:2], start=1):
@@ -286,7 +295,8 @@ async def _generate_style_quiz_items(
 
 
 async def build_lecture_exam_alignment(
-    exam: ExamDocument, plan: ExamAlignmentPlan, objectives: list[ObjectiveChunk], *, llm_provider: LLMProvider
+    exam: ExamDocument, plan: ExamAlignmentPlan, objectives: list[ObjectiveChunk], *,
+    llm_provider: LLMProvider, reasoning_mode: ReasoningMode | None = None,
 ) -> LectureExamAlignment:
     obj_by_num = {obj.number: obj for obj in objectives}
     q_by_id = {q.question_id: q for q in exam.questions}
@@ -318,7 +328,7 @@ async def build_lecture_exam_alignment(
             continue
         if use_style_gen:
             try:
-                generated = await _generate_style_quiz_items(obj, exam.style_profile, llm_provider)
+                generated = await _generate_style_quiz_items(obj, exam.style_profile, llm_provider, reasoning_mode)
             except ProviderUnavailableError as exc:
                 plan.warnings.append(f"Style quiz failed for objective {obj.number}; fell back to whiteboard quiz: {exc}")
                 generated = []

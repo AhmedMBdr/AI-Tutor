@@ -1,7 +1,7 @@
 import asyncio
 from pathlib import Path
 
-from app.models.settings import ActiveProvidersSummary, AppSettings
+from app.models.settings import ActiveProvidersSummary, AppSettings, ReasoningMode
 from app.providers.base import LLMProvider, STTProvider, TTSProvider, VisionProvider
 from app.providers.llm import LocalLlamaProvider, OpenAICompatibleLLMProvider
 from app.providers.stt import FasterWhisperCPUProvider, OpenAICompatibleSTTProvider
@@ -22,12 +22,14 @@ def _build_all(
         llm: LLMProvider = LocalLlamaProvider(
             base_url=settings.llama_server_url,
             default_model=p.llm_model or "local",
+            default_reasoning_mode="off",
         )
     else:
         llm = OpenAICompatibleLLMProvider(
             base_url=p.llm_base_url,
             model=p.llm_model,
             api_key=p.llm_api_key,
+            default_reasoning_mode=p.prep_reasoning_mode,
         )
 
     if p.vision_provider == "local_llama_vision":
@@ -35,12 +37,14 @@ def _build_all(
             base_url=settings.llama_server_url,
             default_model=p.vision_model or "local",
             mmproj_enabled=settings.enable_local_vision,
+            default_reasoning_mode="off",
         )
     elif p.vision_provider == "openai_compatible_vision":
         vision = OpenAICompatibleVisionProvider(
             base_url=p.vision_base_url,
             model=p.vision_model,
             api_key=p.vision_api_key,
+            default_reasoning_mode="off",
         )
     else:
         vision = GeminiFreeVisionProvider(
@@ -85,7 +89,22 @@ async def _close_all(
 class ProviderRegistry:
     def __init__(self, settings: AppSettings) -> None:
         self._lock = asyncio.Lock()
+        self._settings = settings
         self._llm, self._vision, self._stt, self._tts = _build_all(settings)
+
+    @property
+    def prep_reasoning_mode(self) -> ReasoningMode:
+        return self._settings.providers.prep_reasoning_mode
+
+    @property
+    def live_reasoning_mode(self) -> ReasoningMode:
+        return self._settings.providers.live_reasoning_mode
+
+    @property
+    def llm_ctx_size(self) -> int:
+        if self._settings.providers.llm_provider == "local_llama":
+            return self._settings.llama_ctx_size
+        return self._settings.providers.llm_ctx_size
 
     def get_llm(self) -> LLMProvider:
         return self._llm
@@ -103,6 +122,7 @@ class ProviderRegistry:
         async with self._lock:
             new_providers = _build_all(settings)
             old_providers = (self._llm, self._vision, self._stt, self._tts)
+            self._settings = settings
             self._llm, self._vision, self._stt, self._tts = new_providers
         await _close_all(old_providers)
 

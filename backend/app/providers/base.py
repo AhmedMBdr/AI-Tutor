@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from app.models.settings import ReasoningMode
+
 
 class ChatMessage(BaseModel):
     role: Literal["system", "user", "assistant"]
@@ -16,6 +18,7 @@ class LLMRequest(BaseModel):
     max_tokens: int = 512
     temperature: float = 0.2
     enable_thinking: bool = False
+    reasoning_mode: ReasoningMode | None = None
     response_format: dict[str, Any] | None = None
     model: str | None = None
 
@@ -51,6 +54,7 @@ class VisionRequest(BaseModel):
     prompt: str
     max_tokens: int = 512
     temperature: float = 0.1
+    reasoning_mode: ReasoningMode | None = None
     model: str | None = None
 
 

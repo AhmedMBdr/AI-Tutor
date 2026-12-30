@@ -265,3 +265,212 @@ async def test_local_llama_timeout_default_and_empty_http_error_detail():
         prov = LocalLlamaProvider("http://127.0.0.1:8081", client=c)
         with pytest.raises(ProviderUnavailableError, match="local_llama request failed: ReadTimeout"):
             await prov.complete(LLMRequest(messages=[ChatMessage(role="user", content="hi")]))
+
+
+def test_reasoning_kwargs_never_mix_enable_thinking_and_reasoning_effort():
+    from app.providers.llm import reasoning_chat_template_kwargs
+
+    low = reasoning_chat_template_kwargs("low")
+    assert low == {"chat_template_kwargs": {"reasoning_effort": "low"}}
+    assert "enable_thinking" not in low["chat_template_kwargs"]
+
+    off = reasoning_chat_template_kwargs("off")
+    assert off == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert "reasoning_effort" not in off["chat_template_kwargs"]
+
+    assert reasoning_chat_template_kwargs("default") == {}
+
+
+async def test_openai_compatible_llm_and_vision_strip_chat_template_kwargs_on_400():
+    # 1. LLM complete(): first call sends chat_template_kwargs -> 400 -> retries without -> latches off
+    llm_bodies: list[dict] = []
+
+    def llm_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        llm_bodies.append(body)
+        if "chat_template_kwargs" in body:
+            return httpx.Response(400, json={"error": {"message": "unknown field chat_template_kwargs"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}], "usage": {"completion_tokens": 1}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(llm_handler)) as c:
+        prov = OpenAICompatibleLLMProvider(
+            "https://api.example.com/v1",
+            model="qwen4",
+            api_key="k",
+            default_reasoning_mode="low",
+            client=c,
+        )
+        r1 = await prov.complete(LLMRequest(messages=[ChatMessage(role="user", content="hi")]))
+        r2 = await prov.complete(LLMRequest(messages=[ChatMessage(role="user", content="again")]))
+
+    assert r1.text == "ok" and r2.text == "ok"
+    assert len(llm_bodies) == 3
+    assert llm_bodies[0]["chat_template_kwargs"] == {"reasoning_effort": "low"}
+    assert "chat_template_kwargs" not in llm_bodies[1]
+    assert "chat_template_kwargs" not in llm_bodies[2]
+
+    # 2. LLM stream(): same 400 strip-and-latch behavior
+    stream_bodies: list[dict] = []
+    sse = 'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
+
+    def stream_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        stream_bodies.append(body)
+        if "chat_template_kwargs" in body:
+            return httpx.Response(400, json={"error": {"message": "unsupported chat_template_kwargs"}})
+        return httpx.Response(200, text=sse)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(stream_handler)) as c:
+        prov_s = OpenAICompatibleLLMProvider(
+            "https://api.example.com/v1",
+            model="qwen4",
+            default_reasoning_mode="low",
+            client=c,
+        )
+        c1 = [ch async for ch in prov_s.stream(LLMRequest(messages=[ChatMessage(role="user", content="1")]))]
+        c2 = [ch async for ch in prov_s.stream(LLMRequest(messages=[ChatMessage(role="user", content="2")]))]
+
+    assert "".join(ch.text for ch in c1) == "hi"
+    assert "".join(ch.text for ch in c2) == "hi"
+    assert len(stream_bodies) == 3
+    assert stream_bodies[0]["chat_template_kwargs"] == {"reasoning_effort": "low"}
+    assert "chat_template_kwargs" not in stream_bodies[1]
+    assert "chat_template_kwargs" not in stream_bodies[2]
+
+    # 3. Vision describe_image(): same 400 strip-and-latch behavior
+    vision_bodies: list[dict] = []
+
+    def vision_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        vision_bodies.append(body)
+        if "chat_template_kwargs" in body:
+            return httpx.Response(400, json={"error": {"message": "unsupported chat_template_kwargs"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "diagram ok"}}]})
+
+    vreq = VisionRequest(image_png=b"\x89PNG\r\n\x1a\nfake", prompt="describe")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(vision_handler)) as c:
+        vprov = OpenAICompatibleVisionProvider(
+            "https://api.example.com/v1",
+            model="qwen4-vl",
+            default_reasoning_mode="off",
+            client=c,
+        )
+        vr1 = await vprov.describe_image(vreq)
+        vr2 = await vprov.describe_image(vreq)
+
+    assert vr1.text == "diagram ok" and vr2.text == "diagram ok"
+    assert len(vision_bodies) == 3
+    assert vision_bodies[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "chat_template_kwargs" not in vision_bodies[1]
+    assert "chat_template_kwargs" not in vision_bodies[2]
+
+
+async def test_local_llama_defaults_to_enable_thinking_false_unless_explicitly_low():
+    bodies: list[dict] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}], "usage": {"completion_tokens": 1}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        prov = LocalLlamaProvider("http://127.0.0.1:8081", client=c)
+        await prov.complete(LLMRequest(messages=[ChatMessage(role="user", content="default")]))
+        await prov.complete(LLMRequest(messages=[ChatMessage(role="user", content="low")], reasoning_mode="low"))
+        await prov.complete(LLMRequest(messages=[ChatMessage(role="user", content="none")], reasoning_mode="default"))
+
+    assert bodies[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert bodies[1]["chat_template_kwargs"] == {"reasoning_effort": "low"}
+    assert "enable_thinking" not in bodies[1]["chat_template_kwargs"]
+    assert "chat_template_kwargs" not in bodies[2]
+
+    # Local vision also defaults to enable_thinking=False and accepts explicit reasoning_mode="low"
+    vbodies: list[dict] = []
+
+    def vhandler(req: httpx.Request) -> httpx.Response:
+        vbodies.append(json.loads(req.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(vhandler)) as c:
+        vprov = LocalLlamaVisionProvider("http://127.0.0.1:8081", client=c)
+        await vprov.describe_image(VisionRequest(image_png=b"png", prompt="a"))
+        await vprov.describe_image(VisionRequest(image_png=b"png", prompt="b", reasoning_mode="low"))
+
+    assert vbodies[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert vbodies[1]["chat_template_kwargs"] == {"reasoning_effort": "low"}
+
+
+async def test_settings_registry_and_turn_runner_reasoning_profiles():
+    from app.models.settings import AppSettings, ProviderSettings
+    from app.providers.registry import ProviderRegistry
+    from app.session.turn_runner import LIVE_TURN_MAX_TOKENS, REMOTE_LOW_THINK_LIVE_MAX_TOKENS, TurnRunner
+
+    assert LIVE_TURN_MAX_TOKENS == 1200
+    assert REMOTE_LOW_THINK_LIVE_MAX_TOKENS == 2000
+
+    ps = ProviderSettings()
+    assert ps.prep_reasoning_mode == "low"
+    assert ps.live_reasoning_mode == "low"
+    assert ps.llm_ctx_size == 16384
+
+    settings = AppSettings(
+        providers=ProviderSettings(
+            llm_provider="openai_compatible",
+            llm_base_url="https://api.example.com/v1",
+            llm_model="qwen4",
+            vision_provider="openai_compatible_vision",
+            vision_base_url="https://api.example.com/v1",
+            vision_model="qwen4-vl",
+            prep_reasoning_mode="low",
+            live_reasoning_mode="low",
+            llm_ctx_size=8192,
+        )
+    )
+    reg = ProviderRegistry(settings)
+    try:
+        assert reg.prep_reasoning_mode == "low"
+        assert reg.live_reasoning_mode == "low"
+        assert reg.llm_ctx_size == 8192
+        assert reg.get_llm()._default_reasoning_mode == "low"
+        assert reg.get_vision()._default_reasoning_mode == "off"
+    finally:
+        await reg.aclose()
+
+    # Verify TurnRunner uses 2000 for remote "low", 1200 for remote "off", and 1200 + "off" for local_llama
+    class _SpyLLM:
+        def __init__(self, pid: str) -> None:
+            self.provider_id = pid
+            self.requests: list[LLMRequest] = []
+
+        async def stream(self, req: LLMRequest, cancel_event=None):
+            self.requests.append(req)
+            if False:
+                yield
+
+    class _Reg:
+        def __init__(self, llm, live_mode: str) -> None:
+            self._llm = llm
+            self.live_reasoning_mode = live_mode
+
+        def get_llm(self):
+            return self._llm
+
+    class _FakePrepared:
+        class budget_report:
+            messages = [ChatMessage(role="user", content="teach")]
+
+    async def _noop_emit(_payload: dict) -> None:
+        return None
+
+    for pid, mode, exp_mode, exp_tokens in (
+        ("local_llama", "low", "off", 1200),
+        ("openai_compatible", "low", "low", 2000),
+        ("openai_compatible", "off", "off", 1200),
+        ("openai_compatible", "default", "default", 1200),
+    ):
+        spy = _SpyLLM(pid)
+        runner = TurnRunner(orchestrator=None, provider_registry=_Reg(spy, mode), emit=_noop_emit)  # type: ignore[arg-type]
+        _ = [ch async for ch in runner._stream_llm(spy, _FakePrepared(), asyncio.Event())]  # type: ignore[arg-type]
+        assert len(spy.requests) == 1
+        assert spy.requests[0].reasoning_mode == exp_mode
+        assert spy.requests[0].max_tokens == exp_tokens
+        assert spy.requests[0].enable_thinking is False

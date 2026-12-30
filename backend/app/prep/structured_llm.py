@@ -5,11 +5,11 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from app.prep.text_utils import _extract_json_object
-from app.providers.base import ChatMessage, LLMProvider, LLMRequest, json_schema_format
+from app.providers.base import ChatMessage, LLMProvider, LLMRequest, ReasoningMode, json_schema_format
 from app.providers.errors import ProviderUnavailableError
 
-REMOTE_PREP_MIN_MAX_TOKENS: int = 4096
-REMOTE_PREP_RETRY_MAX_TOKENS: int = 8192
+THINK_LEAK_RETRY_BONUS: int = 1024
+THINK_LEAK_RETRY_MAX_TOKENS: int = 4096
 
 _T = TypeVar("_T", bound=BaseModel)
 
@@ -24,6 +24,7 @@ async def complete_structured(
     context_label: str,
     pass_name: str,
     enable_thinking: bool = False,
+    reasoning_mode: ReasoningMode | None = None,
     temperature: float = 0.2,
 ) -> _T:
     """Call an LLM with strict JSON schema, 400 format fallback, and 1 validation retry."""
@@ -34,7 +35,7 @@ async def complete_structured(
         formats.extend([{"type": "json_object"}, None])
 
     fmt_index = 0
-    effective_max_tokens = max(max_tokens, REMOTE_PREP_MIN_MAX_TOKENS) if is_remote else max_tokens
+    effective_max_tokens = max_tokens
     last_err: Exception | None = None
     for attempt in range(2):
         attempt_messages = list(messages)
@@ -57,6 +58,7 @@ async def complete_structured(
                 max_tokens=effective_max_tokens,
                 temperature=temperature,
                 enable_thinking=enable_thinking,
+                reasoning_mode=reasoning_mode,
                 response_format=formats[fmt_index],
             )
             try:
@@ -79,10 +81,13 @@ async def complete_structured(
                 if resp.had_think_leak
                 else "Response did not contain a valid JSON object"
             )
-            if is_remote:
-                effective_max_tokens = max(effective_max_tokens, REMOTE_PREP_RETRY_MAX_TOKENS)
-                if fmt_index + 1 < len(formats):
-                    fmt_index += 1
+            if resp.had_think_leak:
+                effective_max_tokens = min(
+                    effective_max_tokens + THINK_LEAK_RETRY_BONUS,
+                    max(THINK_LEAK_RETRY_MAX_TOKENS, effective_max_tokens),
+                )
+            if is_remote and fmt_index + 1 < len(formats):
+                fmt_index += 1
             continue
 
         try:

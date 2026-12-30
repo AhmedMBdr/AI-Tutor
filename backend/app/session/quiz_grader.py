@@ -315,10 +315,22 @@ async def _grade_whiteboard(
     ])
     try:
         vision_resp = await ctx.vision.describe_image(
-            VisionRequest(image_png=canvas_png_bytes, prompt=vision_prompt, max_tokens=600, temperature=0.1)
+            VisionRequest(
+                image_png=canvas_png_bytes,
+                prompt=vision_prompt,
+                max_tokens=600,
+                temperature=0.1,
+                reasoning_mode="off",
+            )
         )
     except VisionUnavailableError as exc:
         return NeedsVerbalFallback(item_id=item.item_id, reason=str(exc) or "Vision provider is unavailable.", prompt=_verbal_fallback_prompt(item, ctx.language))
+    if not strip_think_blocks(vision_resp.text).strip():
+        return NeedsVerbalFallback(
+            item_id=item.item_id,
+            reason="Vision model returned an empty response.",
+            prompt=_verbal_fallback_prompt(item, ctx.language),
+        )
     passed, feedback, mistakes, annotations, style_notes = _parse_vision_grade(vision_resp.text)
     if not annotations and not passed and mistakes:
         annotations = [{"target_label": "", "note": m} for m in mistakes[:2]]

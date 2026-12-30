@@ -10,7 +10,7 @@ from app.prep.structured_llm import complete_structured
 from app.prep.text_utils import _chunk_markdown
 from app.prep.token_budget import trim_to_tokens
 from app.prompts import load_prompt
-from app.providers.base import ChatMessage, LLMProvider
+from app.providers.base import ChatMessage, LLMProvider, ReasoningMode
 from app.providers.errors import ProviderUnavailableError
 from app.vault.exam_models import ExamOption, ExamQuestion, ExamStyleProfile, QuizFormat
 
@@ -210,7 +210,11 @@ def parse_exam_deterministically(markdown: str) -> tuple[list[ExamQuestion], lis
 
 
 async def parse_exam_with_llm(
-    markdown: str, *, exam_title: str, llm_provider: LLMProvider
+    markdown: str,
+    *,
+    exam_title: str,
+    llm_provider: LLMProvider,
+    reasoning_mode: ReasoningMode | None = None,
 ) -> list[ExamQuestion]:
     system_prompt = load_prompt("prep_exam_parse")
     chunks = [c for c in _chunk_markdown(markdown, LLM_PARSE_CHUNK_TOKENS) if c.strip()]
@@ -227,7 +231,8 @@ async def parse_exam_with_llm(
                 ChatMessage(role="user", content=f"Exam title: {exam_title}\nChunk {idx}/{len(chunks)}:\n\n{chunk}"),
             ],
             max_tokens=LLM_PARSE_MAX_TOKENS, schema_name="exam_parse", model_cls=_RawExamParseResult,
-            context_label=f"{exam_title} (chunk {idx})", pass_name="exam_parse", enable_thinking=False,
+            context_label=f"{exam_title} (chunk {idx})", pass_name="exam_parse",
+            enable_thinking=False, reasoning_mode=reasoning_mode,
         )
         for raw_q in parsed.questions:
             stem = raw_q.stem.strip()
@@ -301,7 +306,11 @@ def _build_deterministic_style_profile(questions: list[ExamQuestion], exam_title
 
 
 async def _profile_exam_style_with_warnings(
-    questions: list[ExamQuestion], *, exam_title: str, llm_provider: LLMProvider | None
+    questions: list[ExamQuestion],
+    *,
+    exam_title: str,
+    llm_provider: LLMProvider | None,
+    reasoning_mode: ReasoningMode | None = None,
 ) -> tuple[ExamStyleProfile, list[str]]:
     base = _build_deterministic_style_profile(questions, exam_title)
     if not questions:
@@ -330,7 +339,7 @@ async def _profile_exam_style_with_warnings(
             llm_provider,
             [ChatMessage(role="system", content=load_prompt("prep_exam_style")), ChatMessage(role="user", content=user_content)],
             max_tokens=LLM_STYLE_MAX_TOKENS, schema_name="exam_style", model_cls=_RawExamStyle,
-            context_label=exam_title, pass_name="exam_style", enable_thinking=False,
+            context_label=exam_title, pass_name="exam_style", enable_thinking=False, reasoning_mode=reasoning_mode,
         )
     except ProviderUnavailableError as exc:
         return base, [f"Exam style profiling fell back to deterministic profile: {exc}"]
@@ -347,20 +356,32 @@ async def _profile_exam_style_with_warnings(
 
 
 async def profile_exam_style(
-    questions: list[ExamQuestion], *, exam_title: str, llm_provider: LLMProvider | None
+    questions: list[ExamQuestion],
+    *,
+    exam_title: str,
+    llm_provider: LLMProvider | None,
+    reasoning_mode: ReasoningMode | None = None,
 ) -> ExamStyleProfile:
-    profile, _ = await _profile_exam_style_with_warnings(questions, exam_title=exam_title, llm_provider=llm_provider)
+    profile, _ = await _profile_exam_style_with_warnings(
+        questions, exam_title=exam_title, llm_provider=llm_provider, reasoning_mode=reasoning_mode
+    )
     return profile
 
 
 async def parse_and_profile_exam(
-    markdown: str, *, exam_title: str, llm_provider: LLMProvider | None
+    markdown: str,
+    *,
+    exam_title: str,
+    llm_provider: LLMProvider | None,
+    reasoning_mode: ReasoningMode | None = None,
 ) -> tuple[list[ExamQuestion], ExamStyleProfile, list[str]]:
     questions, warnings = parse_exam_deterministically(markdown)
     if len(questions) < 2:
         if llm_provider is not None:
             try:
-                llm_questions = await parse_exam_with_llm(markdown, exam_title=exam_title, llm_provider=llm_provider)
+                llm_questions = await parse_exam_with_llm(
+                    markdown, exam_title=exam_title, llm_provider=llm_provider, reasoning_mode=reasoning_mode
+                )
                 if llm_questions:
                     questions, warnings = llm_questions, []
             except ProviderUnavailableError as exc:
@@ -369,7 +390,7 @@ async def parse_and_profile_exam(
             warnings.append("Fewer than 2 questions parsed deterministically and no LLM provider configured.")
 
     style_profile, style_warnings = await _profile_exam_style_with_warnings(
-        questions, exam_title=exam_title, llm_provider=llm_provider
+        questions, exam_title=exam_title, llm_provider=llm_provider, reasoning_mode=reasoning_mode
     )
     warnings.extend(style_warnings)
     return questions, style_profile, warnings

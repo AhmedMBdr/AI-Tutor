@@ -123,7 +123,10 @@ class PrepJobManager:
             try:
                 return (
                     OpenAICompatibleVisionProvider(
-                        base_url=p.vision_base_url, model=p.vision_model, api_key=p.vision_api_key
+                        base_url=p.vision_base_url,
+                        model=p.vision_model,
+                        api_key=p.vision_api_key,
+                        default_reasoning_mode="off",
                     ),
                     True,
                     None,
@@ -301,6 +304,8 @@ class PrepJobManager:
             grounded_md = inject_diagram_descriptions(extraction.markdown, diagrams)
             exam_store = ExamVaultStore(vm)
             llm = self._registry.get_llm()
+            prep_reasoning = "off" if llm.provider_id == "local_llama" else settings.providers.prep_reasoning_mode
+            ctx_size = settings.llama_ctx_size if llm.provider_id == "local_llama" else settings.providers.llm_ctx_size
             exam_doc = exam_plan = None
             if exam_slug:
                 self._update_job(job_id, stage="aligning_exam", progress=0.6, warnings=warnings)
@@ -308,6 +313,7 @@ class PrepJobManager:
                 exam_doc, exam_plan = await align_for_upload(
                     exam_store=exam_store, exam_slug=exam_slug, exam_mode=exam_mode,
                     lecture_title=lecture_title, grounded_md=grounded_md, llm_provider=llm,
+                    ctx_size=ctx_size, reasoning_mode=prep_reasoning,
                 )
                 timer.add("exam_align_ms", (time.perf_counter() - t_align) * 1000.0)
             else:
@@ -316,7 +322,8 @@ class PrepJobManager:
             self._update_job(job_id, stage="building_objectives", progress=0.75, warnings=warnings)
             timer.start("objective_build_ms")
             objectives = await build_objectives(
-                grounded_md, lecture_title=lecture_title, llm_provider=llm, exam_plan=exam_plan
+                grounded_md, lecture_title=lecture_title, llm_provider=llm,
+                exam_plan=exam_plan, reasoning_mode=prep_reasoning,
             )
             timer.stop("objective_build_ms")
 
@@ -325,7 +332,8 @@ class PrepJobManager:
             if exam_doc is not None and exam_plan is not None:
                 t_align2 = time.perf_counter()
                 alignment, objectives, align_warnings = await finalize_upload_alignment(
-                    exam=exam_doc, plan=exam_plan, objectives=objectives, llm_provider=llm
+                    exam=exam_doc, plan=exam_plan, objectives=objectives,
+                    llm_provider=llm, reasoning_mode=prep_reasoning,
                 )
                 timer.add("exam_align_ms", (time.perf_counter() - t_align2) * 1000.0)
                 warnings.extend(align_warnings)

@@ -13,7 +13,7 @@ from app.prep.exam_aligner import (
 from app.prep.models import ExamAlignMode, ExamModeChoice
 from app.prep.text_utils import _chunk_markdown
 from app.prep.token_budget import estimate_tokens, render_objective_text_for_budget
-from app.providers.base import LLMProvider
+from app.providers.base import LLMProvider, ReasoningMode
 from app.session.telemetry import StageTimer, log_prep_timings
 from app.vault.exam_models import ExamDocument, LectureExamAlignment
 from app.vault.exam_store import ExamVaultStore
@@ -78,6 +78,8 @@ async def align_for_upload(
     lecture_title: str,
     grounded_md: str,
     llm_provider: LLMProvider,
+    ctx_size: int | None = None,
+    reasoning_mode: ReasoningMode | None = None,
 ) -> tuple[ExamDocument, ExamAlignmentPlan]:
     exam = exam_store.read_exam(exam_slug)
     chunks = _chunk_markdown(grounded_md, _CHUNK_TOKEN_LIMIT)
@@ -87,6 +89,8 @@ async def align_for_upload(
         chunks=chunks,
         llm_provider=llm_provider,
         mode=exam_mode,
+        ctx_size=ctx_size,
+        reasoning_mode=reasoning_mode,
     )
     return exam, plan
 
@@ -97,9 +101,10 @@ async def finalize_upload_alignment(
     plan: ExamAlignmentPlan,
     objectives: list[ObjectiveChunk],
     llm_provider: LLMProvider,
+    reasoning_mode: ReasoningMode | None = None,
 ) -> tuple[LectureExamAlignment, list[ObjectiveChunk], list[str]]:
     alignment = await build_lecture_exam_alignment(
-        exam, plan, objectives, llm_provider=llm_provider
+        exam, plan, objectives, llm_provider=llm_provider, reasoning_mode=reasoning_mode
     )
     patched = patch_objectives_exam_focus(objectives, plan, alignment)
     return alignment, patched, list(plan.warnings)
@@ -148,6 +153,9 @@ async def run_lecture_exam_align_job(
     timer = StageTimer()
     timer.start("align_ms")
     chunks = _chunk_markdown(grounded_md, _CHUNK_TOKEN_LIMIT)
+    is_local = llm_provider.provider_id == "local_llama"
+    ctx_size = settings.llama_ctx_size if is_local else settings.providers.llm_ctx_size
+    prep_reasoning: ReasoningMode = "off" if is_local else settings.providers.prep_reasoning_mode
     plan = await align_exam_to_lecture(
         exam,
         lecture_title=detail.index.title,
@@ -155,9 +163,11 @@ async def run_lecture_exam_align_job(
         llm_provider=llm_provider,
         mode=mode,
         existing_objectives=detail.objectives,
+        ctx_size=ctx_size,
+        reasoning_mode=prep_reasoning,
     )
     alignment = await build_lecture_exam_alignment(
-        exam, plan, detail.objectives, llm_provider=llm_provider
+        exam, plan, detail.objectives, llm_provider=llm_provider, reasoning_mode=prep_reasoning
     )
     patched = patch_objectives_exam_focus(detail.objectives, plan, alignment)
     timer.stop("align_ms")

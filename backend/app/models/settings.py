@@ -4,6 +4,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 EquationRenderMode = Literal["unicode", "svg"]
+ReasoningMode = Literal["off", "low", "default"]
 
 
 class ProviderSettings(BaseModel):
@@ -13,6 +14,9 @@ class ProviderSettings(BaseModel):
     llm_base_url: str = ""
     llm_model: str = ""
     llm_api_key: str = ""
+    prep_reasoning_mode: ReasoningMode = "low"
+    live_reasoning_mode: ReasoningMode = "low"
+    llm_ctx_size: int = Field(default=16384, ge=2048, le=262144)
 
     vision_provider: Literal[
         "local_llama_vision", "openai_compatible_vision", "gemini_free_vision"

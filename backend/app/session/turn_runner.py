@@ -12,7 +12,7 @@ from typing import Any
 import uuid
 
 from app.models.dsl import Beat, get_tutor_turn_json_schema, repair_json_text, sanitize_single_beat, sanitize_tutor_turn
-from app.providers.base import LLMProvider, LLMRequest, LLMStreamChunk, json_schema_format
+from app.providers.base import LLMProvider, LLMRequest, LLMStreamChunk, ReasoningMode, json_schema_format
 from app.providers.errors import ModelNotInstalledError, ProviderCancelledError, ProviderUnavailableError
 from app.providers.registry import ProviderRegistry
 from app.session.orchestrator import PreparedTurnContext, SessionOrchestrator
@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 TurnEventEmitter = Callable[[dict[str, Any]], Awaitable[None]]
 
 LIVE_TURN_MAX_TOKENS: int = 1200
+REMOTE_LOW_THINK_LIVE_MAX_TOKENS: int = 2000
 
 _BEATS_ARRAY_RE = re.compile(r'"beats"\s*:\s*\[')
 
@@ -286,16 +287,26 @@ class TurnRunner:
         prepared: PreparedTurnContext,
         cancel_event: asyncio.Event,
     ) -> AsyncIterator[LLMStreamChunk]:
+        is_local = llm.provider_id == "local_llama"
+        live_reasoning_mode: ReasoningMode = (
+            "off" if is_local else getattr(self._provider_registry, "live_reasoning_mode", "low")
+        )
+        max_tokens = (
+            REMOTE_LOW_THINK_LIVE_MAX_TOKENS
+            if not is_local and live_reasoning_mode == "low"
+            else LIVE_TURN_MAX_TOKENS
+        )
         response_format: dict[str, Any] | None = (
             _tutor_turn_json_schema_format()
-            if llm.provider_id == "local_llama"
+            if is_local
             else {"type": "json_object"}
         )
         request = LLMRequest(
             messages=prepared.budget_report.messages,
-            max_tokens=LIVE_TURN_MAX_TOKENS,
+            max_tokens=max_tokens,
             temperature=0.2,
             enable_thinking=False,
+            reasoning_mode=live_reasoning_mode,
             response_format=response_format,
         )
         received_any = False
