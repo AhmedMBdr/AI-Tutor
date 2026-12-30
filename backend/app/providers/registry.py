@@ -5,7 +5,8 @@ from app.models.settings import ActiveProvidersSummary, AppSettings, ReasoningMo
 from app.providers.base import LLMProvider, STTProvider, TTSProvider, VisionProvider
 from app.providers.llm import LocalLlamaProvider, OpenAICompatibleLLMProvider
 from app.providers.stt import FasterWhisperCPUProvider, OpenAICompatibleSTTProvider
-from app.providers.tts import EdgeTTSProvider, PiperLocalTTSProvider
+from app.providers.tts import EdgeTTSProvider, FallbackTTSProvider, PiperLocalTTSProvider
+from app.providers.tts_kokoro import KokoroLocalTTSProvider
 from app.providers.vision import (
     GeminiFreeVisionProvider,
     LocalLlamaVisionProvider,
@@ -61,16 +62,31 @@ def _build_all(
             api_key=p.stt_api_key,
         )
 
+    piper = PiperLocalTTSProvider(
+        voices_dir=Path(settings.piper_voices_dir),
+        voice_en=p.piper_voice_en,
+        voice_ar_eg=p.piper_voice_ar,
+    )
+    kokoro = KokoroLocalTTSProvider(
+        models_dir=Path(settings.kokoro_models_dir),
+        voice_en=p.kokoro_voice_en,
+    )
     if p.tts_provider == "piper_local":
-        tts: TTSProvider = PiperLocalTTSProvider(
-            voices_dir=Path(settings.piper_voices_dir),
-            voice_en=p.piper_voice_en,
-            voice_ar_eg=p.piper_voice_ar,
+        tts: TTSProvider = piper
+    elif p.tts_provider == "kokoro_local":
+        tts = FallbackTTSProvider(
+            primary=kokoro,
+            fallbacks=(piper,),
+            fallback_on_missing_languages=frozenset({"ar-EG"}),
         )
     else:
-        tts = EdgeTTSProvider(
+        edge = EdgeTTSProvider(
             voice_en=p.edge_voice_en,
             voice_ar_eg=p.edge_voice_ar,
+        )
+        tts = FallbackTTSProvider(
+            primary=edge,
+            fallbacks=(kokoro, piper),
         )
 
     return llm, vision, stt, tts

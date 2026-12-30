@@ -1,14 +1,21 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import contextlib
 import io
+import logging
 from pathlib import Path
 import threading
 from typing import Any
 import wave
 
 from app.providers.base import TTSProvider, TTSResult
-from app.providers.errors import ModelNotInstalledError, ProviderCancelledError
+from app.providers.errors import (
+    ModelNotInstalledError,
+    ProviderCancelledError,
+    ProviderUnavailableError,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class PiperLocalTTSProvider(TTSProvider):
@@ -89,10 +96,12 @@ class EdgeTTSProvider(TTSProvider):
         voice_en: str = "en-US-AndrewNeural",
         voice_ar_eg: str = "ar-EG-ShakirNeural",
         communicate_factory: Callable[[str, str], Any] | None = None,
+        chunk_timeout_s: float = 12.0,
     ) -> None:
         self._voice_en = voice_en
         self._voice_ar_eg = voice_ar_eg
         self._communicate_factory = communicate_factory
+        self._chunk_timeout_s = chunk_timeout_s
 
     @property
     def provider_id(self) -> str:
@@ -109,15 +118,20 @@ class EdgeTTSProvider(TTSProvider):
             raise ProviderCancelledError(f"{self.provider_id} synthesis cancelled")
 
         selected_voice = voice or (self._voice_ar_eg if language == "ar-EG" else self._voice_en)
-        if self._communicate_factory is not None:
-            comm = self._communicate_factory(text, selected_voice)
-        else:
-            import edge_tts
+        try:
+            if self._communicate_factory is not None:
+                comm = self._communicate_factory(text, selected_voice)
+            else:
+                import edge_tts
 
-            comm = edge_tts.Communicate(text, voice=selected_voice)
+                comm = edge_tts.Communicate(text, voice=selected_voice)
+            stream_iter = comm.stream().__aiter__()
+        except (ProviderCancelledError, ProviderUnavailableError, ModelNotInstalledError):
+            raise
+        except Exception as exc:
+            raise ProviderUnavailableError(f"{self.provider_id} failed: {exc}") from exc
 
         chunks: list[bytes] = []
-        stream_iter = comm.stream().__aiter__()
         try:
             while True:
                 if cancel_event is not None:
@@ -127,12 +141,15 @@ class EdgeTTSProvider(TTSProvider):
                     cancel_task = asyncio.create_task(cancel_event.wait())
                     try:
                         done, _ = await asyncio.wait(
-                            {next_task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
+                            {next_task, cancel_task},
+                            timeout=self._chunk_timeout_s,
+                            return_when=asyncio.FIRST_COMPLETED,
                         )
+                        if not done:
+                            raise ProviderUnavailableError(
+                                f"{self.provider_id} timed out after {self._chunk_timeout_s}s"
+                            )
                         if cancel_task in done:
-                            next_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
-                                await next_task
                             raise ProviderCancelledError(f"{self.provider_id} synthesis cancelled")
                         chunk = next_task.result()
                     except StopAsyncIteration:
@@ -140,7 +157,9 @@ class EdgeTTSProvider(TTSProvider):
                     finally:
                         if not next_task.done():
                             next_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                            with contextlib.suppress(
+                                asyncio.CancelledError, StopAsyncIteration, Exception
+                            ):
                                 await next_task
                         if not cancel_task.done():
                             cancel_task.cancel()
@@ -148,18 +167,92 @@ class EdgeTTSProvider(TTSProvider):
                                 await cancel_task
                 else:
                     try:
-                        chunk = await anext(stream_iter)
+                        chunk = await asyncio.wait_for(
+                            anext(stream_iter), timeout=self._chunk_timeout_s
+                        )
                     except StopAsyncIteration:
                         break
+                    except TimeoutError as exc:
+                        raise ProviderUnavailableError(
+                            f"{self.provider_id} timed out after {self._chunk_timeout_s}s"
+                        ) from exc
 
                 if isinstance(chunk, dict) and chunk.get("type") == "audio":
                     data = chunk.get("data")
                     if isinstance(data, (bytes, bytearray)):
                         chunks.append(bytes(data))
+        except (ProviderCancelledError, ProviderUnavailableError, ModelNotInstalledError):
+            raise
+        except Exception as exc:
+            raise ProviderUnavailableError(f"{self.provider_id} failed: {exc}") from exc
         finally:
             aclose = getattr(stream_iter, "aclose", None)
             if callable(aclose):
                 with contextlib.suppress(Exception):
                     await aclose()
 
-        return TTSResult(audio_bytes=b"".join(chunks), media_type="audio/mpeg", voice=selected_voice)
+        audio_bytes = b"".join(chunks)
+        if not audio_bytes:
+            raise ProviderUnavailableError(f"{self.provider_id} returned empty audio stream")
+        return TTSResult(audio_bytes=audio_bytes, media_type="audio/mpeg", voice=selected_voice)
+
+
+class FallbackTTSProvider(TTSProvider):
+    def __init__(
+        self,
+        primary: TTSProvider,
+        fallbacks: Sequence[TTSProvider],
+        *,
+        fallback_on_missing_languages: frozenset[str] = frozenset(),
+    ) -> None:
+        self._primary = primary
+        self._fallbacks = tuple(fallbacks)
+        self._fallback_on_missing_languages = fallback_on_missing_languages
+
+    @property
+    def provider_id(self) -> str:
+        return self._primary.provider_id
+
+    async def synthesize(
+        self,
+        text: str,
+        language: str = "en",
+        voice: str | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> TTSResult:
+        try:
+            return await self._primary.synthesize(
+                text, language=language, voice=voice, cancel_event=cancel_event
+            )
+        except ProviderCancelledError:
+            raise
+        except ModelNotInstalledError as exc:
+            if language not in self._fallback_on_missing_languages:
+                raise
+            primary_exc: Exception = exc
+        except ProviderUnavailableError as exc:
+            primary_exc = exc
+
+        logger.warning(
+            "TTS primary %s unavailable for lang=%s (%s); trying fallbacks",
+            self._primary.provider_id,
+            language,
+            primary_exc,
+        )
+        last_exc: Exception = primary_exc
+        for fallback in self._fallbacks:
+            try:
+                return await fallback.synthesize(
+                    text, language=language, voice=None, cancel_event=cancel_event
+                )
+            except ProviderCancelledError:
+                raise
+            except (ModelNotInstalledError, ProviderUnavailableError) as exc:
+                last_exc = exc
+                continue
+        raise last_exc
+
+    async def aclose(self) -> None:
+        for provider in (self._primary, *self._fallbacks):
+            with contextlib.suppress(Exception):
+                await provider.aclose()

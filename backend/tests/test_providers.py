@@ -11,10 +11,15 @@ from app.api.system import get_health_http_client, get_provider_registry, get_se
 from app.config import SettingsStore
 from app.main import app
 from app.models.settings import AppSettings, ProviderSettings
-from app.providers.errors import ModelNotInstalledError, ProviderCancelledError
+from app.providers.errors import (
+    ModelNotInstalledError,
+    ProviderCancelledError,
+    ProviderUnavailableError,
+)
 from app.providers.registry import ProviderRegistry
 from app.providers.stt import FasterWhisperCPUProvider, OpenAICompatibleSTTProvider, decode_wav_to_16k_float32
-from app.providers.tts import EdgeTTSProvider, PiperLocalTTSProvider
+from app.providers.tts import EdgeTTSProvider, FallbackTTSProvider, PiperLocalTTSProvider
+from app.providers.tts_kokoro import KokoroLocalTTSProvider
 
 
 def _make_pcm_wav(sample_rate: int = 22050, duration_s: float = 0.25) -> bytes:
@@ -282,3 +287,163 @@ async def test_live_local_piper_and_whisper_roundtrip():
     assert audio.audio_bytes.startswith(b"RIFF")
     result = await stt.transcribe(audio.audio_bytes, language="en")
     assert "page" in result.text.lower()
+
+
+async def test_edge_tts_wraps_network_error_and_timeout_as_provider_unavailable():
+    class ErrorComm:
+        def __init__(self, text, voice):
+            pass
+
+        async def stream(self):
+            raise RuntimeError("ws reset")
+            yield  # pragma: no cover
+
+    edge_err = EdgeTTSProvider(communicate_factory=ErrorComm, chunk_timeout_s=0.1)
+    with pytest.raises(ProviderUnavailableError, match="ws reset"):
+        await edge_err.synthesize("Hello", language="en")
+
+    class HangingComm:
+        def __init__(self, text, voice):
+            pass
+
+        async def stream(self):
+            await asyncio.sleep(2.0)
+            yield {"type": "audio", "data": b"late"}
+
+    edge_slow = EdgeTTSProvider(communicate_factory=HangingComm, chunk_timeout_s=0.05)
+    with pytest.raises(ProviderUnavailableError, match="timed out"):
+        await asyncio.wait_for(edge_slow.synthesize("Hello", language="en"), timeout=1.0)
+
+    class EmptyComm:
+        def __init__(self, text, voice):
+            pass
+
+        async def stream(self):
+            yield {"type": "WordBoundary", "text": "Hello"}
+
+    edge_empty = EdgeTTSProvider(communicate_factory=EmptyComm, chunk_timeout_s=0.1)
+    with pytest.raises(ProviderUnavailableError, match="empty"):
+        await edge_empty.synthesize("Hello", language="en")
+
+
+async def test_kokoro_local_prefers_int8_model_synthesizes_wav_and_rejects_missing_or_ar_eg(tmp_path: Path):
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    missing_provider = KokoroLocalTTSProvider(models_dir=empty_dir)
+    with pytest.raises(ModelNotInstalledError) as exc_info:
+        await missing_provider.synthesize("Hello", language="en")
+    assert "kokoro-v1.0.int8.onnx" in str(exc_info.value)
+    assert "voices-v1.0.bin" in str(exc_info.value)
+
+    models_dir = tmp_path / "kokoro"
+    models_dir.mkdir()
+    (models_dir / "kokoro-v1.0.onnx").write_bytes(b"fp32")
+    int8_path = models_dir / "kokoro-v1.0.int8.onnx"
+    int8_path.write_bytes(b"int8")
+    voices_path = models_dir / "voices-v1.0.bin"
+    voices_path.write_bytes(b"voices")
+
+    loaded_paths: list[tuple[Path, Path]] = []
+
+    class FakeKokoro:
+        def create(self, text: str, voice: str, speed: float = 1.0, lang: str = "en-us"):
+            assert text == "Hello"
+            assert voice == "af_heart"
+            return np.zeros(2400, dtype=np.float32), 24000
+
+    def fake_loader(onnx_p: Path, voices_p: Path):
+        loaded_paths.append((onnx_p, voices_p))
+        return FakeKokoro()
+
+    kokoro = KokoroLocalTTSProvider(models_dir=models_dir, model_loader=fake_loader)
+    assert kokoro.provider_id == "kokoro_local"
+    assert kokoro.resolve_model_paths() == (int8_path, voices_path)
+
+    res = await kokoro.synthesize("Hello", language="en")
+    assert res.media_type == "audio/wav"
+    assert res.voice == "af_heart"
+    assert res.audio_bytes.startswith(b"RIFF")
+    with wave.open(io.BytesIO(res.audio_bytes), "rb") as wf:
+        assert wf.getframerate() == 24000
+        assert wf.getnchannels() == 1
+        assert wf.getsampwidth() == 2
+        assert wf.getnframes() == 2400
+    assert loaded_paths == [(int8_path, voices_path)]
+
+    with pytest.raises(ModelNotInstalledError):
+        await kokoro.synthesize("اهلا", language="ar-EG")
+
+
+async def test_fallback_tts_routes_en_through_kokoro_then_piper_and_ar_eg_to_piper():
+    from app.providers.base import TTSProvider, TTSResult
+
+    class StubTTS(TTSProvider):
+        def __init__(self, pid: str, fn):
+            self._pid = pid
+            self._fn = fn
+            self.calls: list[str] = []
+
+        @property
+        def provider_id(self) -> str:
+            return self._pid
+
+        async def synthesize(self, text: str, language: str = "en", voice: str | None = None, cancel_event=None) -> TTSResult:
+            self.calls.append(language)
+            return self._fn(text, language)
+
+    def ok_result(voice: str):
+        return lambda _t, _l: TTSResult(audio_bytes=b"RIFFok", media_type="audio/wav", voice=voice)
+
+    def fail_unavailable(_t, _l):
+        raise ProviderUnavailableError("edge offline")
+
+    def fail_missing(_t, _l):
+        raise ModelNotInstalledError("not installed")
+
+    def fail_cancelled(_t, _l):
+        raise ProviderCancelledError("cancelled")
+
+    # 1. Failing edge_tts on en -> falls back to kokoro_local first
+    edge = StubTTS("edge_tts", fail_unavailable)
+    kokoro_ok = StubTTS(
+        "kokoro_local",
+        lambda t, lang: ok_result("af_heart")(t, lang) if lang == "en" else fail_missing(t, lang),
+    )
+    piper_ok = StubTTS("piper_local", ok_result("piper-voice"))
+
+    chain = FallbackTTSProvider(edge, [kokoro_ok, piper_ok])
+    assert chain.provider_id == "edge_tts"
+    res_en = await chain.synthesize("Hello", language="en")
+    assert res_en.voice == "af_heart"
+    assert piper_ok.calls == []
+
+    # 2. On ar-EG, skips kokoro_local (ModelNotInstalledError) and uses piper_local
+    res_ar = await chain.synthesize("اهلا", language="ar-EG")
+    assert res_ar.voice == "piper-voice"
+    assert piper_ok.calls == ["ar-EG"]
+
+    # 3. If kokoro_local is missing on en, falls back to piper_local
+    kokoro_missing = StubTTS("kokoro_local", fail_missing)
+    piper_en = StubTTS("piper_local", ok_result("piper-en"))
+    chain_no_kokoro = FallbackTTSProvider(edge, [kokoro_missing, piper_en])
+    res_en2 = await chain_no_kokoro.synthesize("Hello", language="en")
+    assert res_en2.voice == "piper-en"
+
+    # 4. ProviderCancelledError is NEVER swallowed
+    edge_cancel = StubTTS("edge_tts", fail_cancelled)
+    chain_cancel = FallbackTTSProvider(edge_cancel, [kokoro_ok, piper_ok])
+    with pytest.raises(ProviderCancelledError):
+        await chain_cancel.synthesize("Hello", language="en")
+
+    # 5. Direct kokoro_local primary: falls back to piper for ar-EG, surfaces ModelNotInstalledError on en
+    piper_ar = StubTTS("piper_local", ok_result("piper-ar"))
+    kokoro_chain = FallbackTTSProvider(
+        kokoro_missing,
+        [piper_ar],
+        fallback_on_missing_languages=frozenset({"ar-EG"}),
+    )
+    assert kokoro_chain.provider_id == "kokoro_local"
+    res_kokoro_ar = await kokoro_chain.synthesize("اهلا", language="ar-EG")
+    assert res_kokoro_ar.voice == "piper-ar"
+    with pytest.raises(ModelNotInstalledError):
+        await kokoro_chain.synthesize("Hello", language="en")

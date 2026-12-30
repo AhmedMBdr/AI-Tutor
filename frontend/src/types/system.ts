@@ -1,10 +1,14 @@
 export type EquationRenderMode = "unicode" | "svg";
+export type ReasoningMode = "off" | "low" | "default";
 
 export interface ProviderSettings {
   llm_provider: "local_llama" | "openai_compatible";
   llm_base_url: string;
   llm_model: string;
   llm_api_key: string;
+  prep_reasoning_mode?: ReasoningMode;
+  live_reasoning_mode?: ReasoningMode;
+  llm_ctx_size?: number;
 
   vision_provider:
     | "local_llama_vision"
@@ -19,11 +23,12 @@ export interface ProviderSettings {
   stt_model: string;
   stt_api_key: string;
 
-  tts_provider: "piper_local" | "edge_tts";
+  tts_provider: "piper_local" | "edge_tts" | "kokoro_local";
   piper_voice_en: string;
   piper_voice_ar: string;
   edge_voice_en: string;
   edge_voice_ar: string;
+  kokoro_voice_en?: string;
 }
 
 export interface AppSettings {
@@ -39,6 +44,7 @@ export interface AppSettings {
   stt_cache_root: string;
   docling_cache_dir: string;
   piper_voices_dir: string;
+  kokoro_models_dir?: string;
   equation_render_mode?: EquationRenderMode;
   providers: ProviderSettings;
 }
