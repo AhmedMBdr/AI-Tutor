@@ -97,6 +97,8 @@ export interface LectureIndex {
   objectives: ObjectiveSummary[];
   exam_slug?: string | null;
   exam_title?: string;
+  exam_slugs?: string[];
+  exam_titles?: string[];
   exam_alignment_mode?: AlignmentMode;
   matched_exam_question_count?: number;
 }
@@ -112,6 +114,8 @@ export interface LectureSummary {
   warnings: string[];
   exam_slug?: string | null;
   exam_title?: string;
+  exam_slugs?: string[];
+  exam_titles?: string[];
   exam_alignment_mode?: AlignmentMode;
   matched_exam_question_count?: number;
 }

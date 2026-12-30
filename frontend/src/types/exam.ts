@@ -33,6 +33,8 @@ export interface ExamQuestion {
   correct_answer: string;
   explanation_hint: string;
   topic_tags: string[];
+  figure_refs?: string[];
+  source_exam_slug?: string | null;
 }
 
 export interface ExamStyleProfile {
@@ -44,6 +46,8 @@ export interface ExamStyleProfile {
   has_answer_key: boolean;
   section_summary: string[];
   style_summary: string;
+  covered_chapters?: number[];
+  excluded_chapters?: number[];
 }
 
 export interface ExamIndex {
@@ -52,6 +56,7 @@ export interface ExamIndex {
   source_filename: string;
   source_hash: string;
   question_count: number;
+  diagram_count?: number;
   has_answer_key: boolean;
   dominant_format: string;
   created_at: string;
@@ -81,17 +86,22 @@ export interface QuizItem {
   format: QuizFormat;
   source: QuizItemSource;
   exam_question_id: string | null;
+  source_exam_slug?: string | null;
   prompt: string;
   options: ExamOption[];
   correct_answer: string;
   rubric: string[];
   explanation_hint: string;
   starter_actions: Array<Record<string, unknown>>;
+  figure_urls?: string[];
+  figure_captions?: string[];
 }
 
 export interface LectureExamAlignment {
   exam_slug: string | null;
   exam_title: string;
+  exam_slugs?: string[];
+  exam_titles?: string[];
   alignment_mode: AlignmentMode;
   style_summary: string;
   matched_question_ids: string[];

@@ -4,6 +4,7 @@ import { useExamStore } from "../../state/examStore";
 import { usePrepStore } from "../../state/prepStore";
 import type { ExamModeChoice } from "../../types/exam";
 import type { OcrModeChoice, VisionModeChoice } from "../../types/prep";
+import { ExamMultiSelect } from "./ExamMultiSelect";
 import { PrepProgressSteps } from "./PrepProgressSteps";
 
 const ACCEPTED_FILES = ".pdf,.pptx,.docx,.md,.markdown,.png,.jpg,.jpeg,.webp";
@@ -49,7 +50,7 @@ export function LectureUploadCard({ vaultValid }: LectureUploadCardProps) {
   const [dragOver, setDragOver] = useState(false);
   const [ocrMode, setOcrMode] = useState<OcrModeChoice>("standard");
   const [visionMode, setVisionMode] = useState<VisionModeChoice>("auto");
-  const [examSlug, setExamSlug] = useState<string>("");
+  const [examSlugs, setExamSlugs] = useState<string[]>([]);
   const [examMode, setExamMode] = useState<ExamModeChoice>("auto");
 
   const jobRunning =
@@ -63,15 +64,17 @@ export function LectureUploadCard({ vaultValid }: LectureUploadCardProps) {
     new Set([...(activeUploadJob?.warnings ?? []), ...(selectedLecture?.index.warnings ?? [])]),
   );
 
-  const activeExamSlug = exams.some((e) => e.slug === examSlug) ? examSlug : "";
+  const validExamSet = new Set(exams.map((e) => e.slug));
+  const activeExamSlugs = examSlugs.filter((slug) => validExamSet.has(slug));
 
   const handlePrepare = () => {
     if (!selectedFile || !vaultValid) return;
     void startUpload(selectedFile, {
       ocrMode,
       visionMode,
-      examSlug: activeExamSlug || null,
-      examMode: activeExamSlug ? examMode : undefined,
+      examSlug: activeExamSlugs[0] ?? null,
+      examSlugs: activeExamSlugs,
+      examMode: activeExamSlugs.length > 0 ? examMode : undefined,
     });
   };
 
@@ -145,17 +148,15 @@ export function LectureUploadCard({ vaultValid }: LectureUploadCardProps) {
             </button>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-            <label htmlFor="upload-exam-select" style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
-              Attach Exam:
-            </label>
-            <select id="upload-exam-select" value={activeExamSlug} onChange={(e) => setExamSlug(e.target.value)} style={selectStyle}>
-              <option value="">None</option>
-              {exams.map((exam) => (
-                <option key={exam.slug} value={exam.slug}>{exam.title}</option>
-              ))}
-            </select>
-            {activeExamSlug && (
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <ExamMultiSelect
+              exams={exams}
+              selectedSlugs={activeExamSlugs}
+              disabled={jobRunning}
+              label="Attach Exams"
+              onChange={setExamSlugs}
+            />
+            {activeExamSlugs.length > 0 && (
               <select aria-label="Upload Exam Mode" value={examMode} onChange={(e) => setExamMode(e.target.value as ExamModeChoice)} style={selectStyle}>
                 <option value="auto">Auto match</option>
                 <option value="style_only">Style only</option>

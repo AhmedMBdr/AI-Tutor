@@ -25,12 +25,35 @@ async function parseErrorDetail(res: Response, fallback: string): Promise<string
   return `${fallback} (${res.status})`;
 }
 
+export function normalizeExamSlugs(
+  examSlug?: string | null,
+  examSlugs?: readonly string[] | null,
+): string[] {
+  const raw =
+    examSlugs && examSlugs.length > 0
+      ? examSlugs
+      : examSlug
+        ? [examSlug]
+        : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const trimmed = item.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
 export async function uploadLecture(
   file: File,
   opts: {
     ocrMode: OcrModeChoice;
     visionMode: VisionModeChoice;
     examSlug?: string | null;
+    examSlugs?: string[];
     examMode?: ExamModeChoice;
   },
 ): Promise<PrepJobStatus> {
@@ -38,8 +61,10 @@ export async function uploadLecture(
   form.append("file", file);
   form.append("ocr_mode", opts.ocrMode);
   form.append("vision_mode", opts.visionMode);
-  if (opts.examSlug) {
-    form.append("exam_slug", opts.examSlug);
+  const slugs = normalizeExamSlugs(opts.examSlug, opts.examSlugs);
+  if (slugs.length > 0) {
+    form.append("exam_slug", slugs[0]!);
+    form.append("exam_slugs", JSON.stringify(slugs));
     form.append("exam_mode", opts.examMode ?? "auto");
   } else if (opts.examMode) {
     form.append("exam_mode", opts.examMode);
@@ -110,7 +135,7 @@ export function lectureAssetUrl(slug: string, filename: string): string {
 
 export async function alignLectureWithExam(
   slug: string,
-  payload: { exam_slug: string | null; mode: ExamAlignMode },
+  payload: { exam_slug: string | null; exam_slugs?: string[]; mode: ExamAlignMode },
 ): Promise<PrepJobStatus> {
   const res = await fetch(`/api/lectures/${encodeURIComponent(slug)}/align-exam`, {
     method: "POST",

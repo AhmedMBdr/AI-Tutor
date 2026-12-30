@@ -371,4 +371,39 @@ describe("QuizPanel, QuizModeBanner & TutorModeBanners", () => {
 
     expect((screen.getByLabelText(/verbal walkthrough/i) as HTMLTextAreaElement).value).toBe("");
   });
+
+  it("test_renders_exam_figure_strip_and_toggles_lightbox_on_click", () => {
+    const itemWithFigure: ClientQuizItem = {
+      ...mcqItem,
+      figure_urls: ["/api/exams/os-mid/assets/fig-001.png"],
+      figure_captions: ["Page Table Layout"],
+    };
+
+    useSessionStore.setState({
+      quiz: makeQuizState({
+        items: [itemWithFigure],
+        activeItem: itemWithFigure,
+      }),
+    });
+
+    render(<QuizPanel />);
+
+    const thumb = screen.getByRole("img", { name: "Page Table Layout" });
+    expect(thumb).toHaveAttribute("src", "/api/exams/os-mid/assets/fig-001.png");
+
+    // Clicking thumbnail opens lightbox dialog
+    fireEvent.click(thumb);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+
+    // Clicking close button dismisses lightbox
+    fireEvent.click(screen.getByRole("button", { name: /close/i }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Re-open and dismiss with Escape key
+    fireEvent.click(thumb);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
 });

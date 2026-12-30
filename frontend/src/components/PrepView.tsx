@@ -221,7 +221,7 @@ export function PrepView() {
               lecture={selectedLecture.index}
               exams={exams}
               aligning={aligningExam}
-              onAlign={(slug, mode) => void alignSelectedLectureWithExam(slug, mode)}
+              onAlign={(slugs, mode) => void alignSelectedLectureWithExam(slugs, mode)}
             />
 
             {selectedLecture.objectives.map((objective) => (

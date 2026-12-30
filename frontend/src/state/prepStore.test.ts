@@ -323,4 +323,115 @@ describe("prepStore", () => {
     await vi.advanceTimersByTimeAsync(10000);
     expect(detailFetches).toBe(1);
   });
+
+  it("test_start_upload_and_align_exam_forward_exam_slugs_array", async () => {
+    const uploadForms: FormData[] = [];
+    const alignBodies: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/prep/upload" && method === "POST") {
+        uploadForms.push(init?.body as FormData);
+        return Promise.resolve(
+          jsonResponse(
+            {
+              job_id: `upload-multi-${uploadForms.length}`,
+              stage: "ready",
+              progress: 1.0,
+              source_filename: "lec.pdf",
+              lecture_slug: "virtual-memory",
+              warnings: [],
+              error: null,
+              ocr_engine_used: "pymupdf_fast",
+              peak_rss_mb: 90,
+              vision_status: "done",
+            } satisfies PrepJobStatus,
+            202,
+          ),
+        );
+      }
+      if (url === "/api/lectures/virtual-memory/align-exam" && method === "POST") {
+        alignBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return Promise.resolve(
+          jsonResponse(
+            {
+              job_id: `align-multi-${alignBodies.length}`,
+              stage: "ready",
+              progress: 1.0,
+              source_filename: "vm.pdf",
+              lecture_slug: "virtual-memory",
+              warnings: [],
+              error: null,
+              ocr_engine_used: "",
+              peak_rss_mb: null,
+              vision_status: "done",
+            } satisfies PrepJobStatus,
+            202,
+          ),
+        );
+      }
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([baseLectureSummary]));
+      }
+      if (url === "/api/lectures/virtual-memory" && method === "GET") {
+        return Promise.resolve(
+          jsonResponse({
+            ...baseLectureDetail,
+            index: { ...baseLectureDetail.index, vision_status: "done" },
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    const pdf = new File(["%PDF-1.4"], "lec.pdf", { type: "application/pdf" });
+
+    // Multi-exam startUpload
+    await usePrepStore.getState().startUpload(pdf, {
+      ocrMode: "standard",
+      visionMode: "skip",
+      examSlugs: ["exam-a", "exam-b"],
+      examMode: "auto",
+    });
+    expect(uploadForms[0]?.get("exam_slug")).toBe("exam-a");
+    expect(uploadForms[0]?.get("exam_slugs")).toBe(JSON.stringify(["exam-a", "exam-b"]));
+    expect(uploadForms[0]?.get("exam_mode")).toBe("auto");
+
+    // Single-slug backward compatibility on startUpload
+    await usePrepStore.getState().startUpload(pdf, {
+      ocrMode: "standard",
+      visionMode: "skip",
+      examSlug: "exam-single",
+      examMode: "style_only",
+    });
+    expect(uploadForms[1]?.get("exam_slug")).toBe("exam-single");
+    expect(uploadForms[1]?.get("exam_slugs")).toBe(JSON.stringify(["exam-single"]));
+    expect(uploadForms[1]?.get("exam_mode")).toBe("style_only");
+
+    // Multi-exam alignSelectedLectureWithExam
+    await usePrepStore.getState().alignSelectedLectureWithExam(["exam-a", "exam-b"], "auto");
+    expect(alignBodies[0]).toEqual({
+      exam_slug: "exam-a",
+      exam_slugs: ["exam-a", "exam-b"],
+      mode: "auto",
+    });
+
+    // Single-slug backward compatibility on alignSelectedLectureWithExam
+    await usePrepStore.getState().alignSelectedLectureWithExam("exam-single", "style_only");
+    expect(alignBodies[1]).toEqual({
+      exam_slug: "exam-single",
+      exam_slugs: ["exam-single"],
+      mode: "style_only",
+    });
+
+    // Detach / ignore
+    await usePrepStore.getState().alignSelectedLectureWithExam(null, "ignore");
+    expect(alignBodies[2]).toEqual({
+      exam_slug: null,
+      exam_slugs: [],
+      mode: "ignore",
+    });
+  });
 });

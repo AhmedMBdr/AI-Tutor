@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useSessionStore } from "../../state/sessionStore";
+import { QuizFigureStrip } from "./QuizFigureStrip";
 import { QuizMcqCard } from "./QuizMcqCard";
 import { QuizResultCard } from "./QuizResultCard";
 import { QuizVerbalFallbackBar } from "./QuizVerbalFallbackBar";
@@ -139,6 +140,8 @@ export function QuizPanel() {
           >
             {item.prompt}
           </p>
+
+          <QuizFigureStrip urls={item.figure_urls} captions={item.figure_captions} />
 
           <div style={{ fontSize: "11.5px", color: "var(--text-secondary)" }}>
             Draw on the whiteboard, then click Submit Drawing or say &ldquo;I&apos;m done&rdquo;.

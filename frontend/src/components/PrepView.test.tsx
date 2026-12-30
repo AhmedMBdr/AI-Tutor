@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useExamStore } from "../state/examStore";
 import { useSystemStore } from "../state/systemStore";
@@ -751,6 +751,7 @@ describe("PrepView", () => {
       if (url === "/api/lectures/virtual-memory-basics/align-exam" && method === "POST") {
         const body = JSON.parse(String(init?.body)) as {
           exam_slug: string | null;
+          exam_slugs?: string[];
           mode: string;
         };
         alignPayloads.push(body);
@@ -762,6 +763,8 @@ describe("PrepView", () => {
               ...currentDetail.index,
               exam_slug: null,
               exam_title: "",
+              exam_slugs: [],
+              exam_titles: [],
               exam_alignment_mode: "none",
               matched_exam_question_count: 0,
             },
@@ -773,6 +776,8 @@ describe("PrepView", () => {
               ...currentDetail.index,
               exam_slug: body.exam_slug,
               exam_title: "OS Midterm 2025",
+              exam_slugs: body.exam_slugs ?? (body.exam_slug ? [body.exam_slug] : []),
+              exam_titles: ["OS Midterm 2025"],
               exam_alignment_mode: "style_only",
               matched_exam_question_count: 0,
             },
@@ -784,6 +789,8 @@ describe("PrepView", () => {
               ...currentDetail.index,
               exam_slug: body.exam_slug,
               exam_title: "OS Midterm 2025",
+              exam_slugs: body.exam_slugs ?? (body.exam_slug ? [body.exam_slug] : []),
+              exam_titles: ["OS Midterm 2025"],
               exam_alignment_mode: "matched_questions",
               matched_exam_question_count: 4,
             },
@@ -838,8 +845,8 @@ describe("PrepView", () => {
     fireEvent.change(fileInput, {
       target: { files: [new File(["%PDF"], "lecture05.pdf", { type: "application/pdf" })] },
     });
-    const uploadExamSelect = screen.getByLabelText(/attach exam/i);
-    fireEvent.change(uploadExamSelect, { target: { value: "os-midterm-2025" } });
+    const attachExamsGroup = screen.getByRole("group", { name: /attach exams/i });
+    fireEvent.click(within(attachExamsGroup).getByRole("checkbox", { name: /os midterm 2025/i }));
     fireEvent.click(screen.getByRole("button", { name: /prepare lecture/i }));
 
     await act(async () => {
@@ -850,16 +857,21 @@ describe("PrepView", () => {
 
     expect(uploadedFormData).toBeTruthy();
     expect(uploadedFormData!.get("exam_slug")).toBe("os-midterm-2025");
+    expect(uploadedFormData!.get("exam_slugs")).toBe(JSON.stringify(["os-midterm-2025"]));
     expect(screen.getByText(/no exam linked/i)).toBeInTheDocument();
 
     // Align existing lecture in auto mode -> Matched 4 exam questions
-    const alignExamSelect = screen.getByLabelText(/exam to align/i);
-    fireEvent.change(alignExamSelect, { target: { value: "os-midterm-2025" } });
+    const alignExamsGroup = screen.getByRole("group", { name: /exams to align/i });
+    fireEvent.click(within(alignExamsGroup).getByRole("checkbox", { name: /os midterm 2025/i }));
     fireEvent.click(screen.getByRole("button", { name: /^align exam$/i }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1100);
     });
-    expect(alignPayloads[0]).toEqual({ exam_slug: "os-midterm-2025", mode: "auto" });
+    expect(alignPayloads[0]).toEqual({
+      exam_slug: "os-midterm-2025",
+      exam_slugs: ["os-midterm-2025"],
+      mode: "auto",
+    });
     expect(screen.getByText(/matched 4 exam questions/i)).toBeInTheDocument();
 
     // Re-align in style_only mode -> Style-only (0 matched)
@@ -869,7 +881,11 @@ describe("PrepView", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1100);
     });
-    expect(alignPayloads[1]).toEqual({ exam_slug: "os-midterm-2025", mode: "style_only" });
+    expect(alignPayloads[1]).toEqual({
+      exam_slug: "os-midterm-2025",
+      exam_slugs: ["os-midterm-2025"],
+      mode: "style_only",
+    });
     expect(screen.getByText(/style-only \(0 matched\)/i)).toBeInTheDocument();
 
     // Detach / Ignore
@@ -877,7 +893,7 @@ describe("PrepView", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1100);
     });
-    expect(alignPayloads[2]).toEqual({ exam_slug: null, mode: "ignore" });
+    expect(alignPayloads[2]).toEqual({ exam_slug: null, exam_slugs: [], mode: "ignore" });
     expect(screen.getByText(/no exam linked/i)).toBeInTheDocument();
   });
 
@@ -984,9 +1000,8 @@ describe("PrepView", () => {
       await Promise.resolve();
     });
 
-    fireEvent.change(screen.getByLabelText(/exam to align/i), {
-      target: { value: "os-midterm-2025" },
-    });
+    const alignExamsGroup = screen.getByRole("group", { name: /exams to align/i });
+    fireEvent.click(within(alignExamsGroup).getByRole("checkbox", { name: /os midterm 2025/i }));
     fireEvent.click(screen.getByRole("button", { name: /^align exam$/i }));
     await act(async () => {
       await Promise.resolve();

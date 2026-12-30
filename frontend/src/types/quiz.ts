@@ -9,11 +9,14 @@ export interface ClientQuizItem {
   format: QuizFormat;
   source: QuizItemSource;
   exam_question_id: string | null;
+  source_exam_slug?: string | null;
   prompt: string;
   options: ExamOption[];
   rubric: string[];
   explanation_hint: string;
   starter_actions: WhiteboardAction[];
+  figure_urls?: string[];
+  figure_captions?: string[];
 }
 
 export interface QuizGradeResultPayload {

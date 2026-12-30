@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useExamStore } from "../../state/examStore";
-import type { ExamIndex, ExamJobStatus } from "../../types/exam";
+import type { ExamAlignMode, ExamIndex, ExamJobStatus } from "../../types/exam";
+import type { LectureIndex } from "../../types/prep";
+import { ExamAlignBar } from "./ExamAlignBar";
 import { ExamLibraryCard } from "./ExamLibraryCard";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -196,5 +198,57 @@ describe("ExamLibraryCard", () => {
     expect(useExamStore.getState().uploadingExam).toBe(false);
     expect(useExamStore.getState().activeExamJob).toBeNull();
     expect(screen.getByRole("button", { name: /upload exam/i })).not.toBeDisabled();
+  });
+
+  it("test_displays_figure_count_badge_and_multi_exam_align_bar", () => {
+    const examA: ExamIndex = {
+      ...sampleExam,
+      slug: "exam-a",
+      title: "Midterm A",
+      diagram_count: 2,
+    };
+    const examB: ExamIndex = {
+      ...sampleExam,
+      slug: "exam-b",
+      title: "Final B",
+      diagram_count: 0,
+    };
+
+    useExamStore.setState({ exams: [examA, examB] });
+    render(<ExamLibraryCard vaultValid={true} />);
+
+    expect(screen.getByText("2 figures")).toBeInTheDocument();
+
+    const lecture: LectureIndex = {
+      slug: "os-paging",
+      title: "OS Paging",
+      source_filename: "paging.pdf",
+      source_hash: "h1",
+      created_at: "2026-12-30T10:00:00Z",
+      updated_at: "2026-12-30T10:00:00Z",
+      ocr_mode: "standard",
+      ocr_engine_used: "pymupdf_fast",
+      diagram_count: 0,
+      warnings: [],
+      objectives: [],
+    };
+    const onAlign = vi.fn<(examSlugs: string[], mode: ExamAlignMode) => void>();
+
+    render(
+      <ExamAlignBar
+        lecture={lecture}
+        exams={[examA, examB]}
+        aligning={false}
+        onAlign={onAlign}
+      />,
+    );
+
+    const checkboxA = screen.getByRole("checkbox", { name: /Midterm A/i });
+    const checkboxB = screen.getByRole("checkbox", { name: /Final B/i });
+    fireEvent.click(checkboxA);
+    fireEvent.click(checkboxB);
+
+    fireEvent.click(screen.getByRole("button", { name: /^align exam$/i }));
+    expect(onAlign).toHaveBeenCalledWith(["exam-a", "exam-b"], "auto");
   });
 });

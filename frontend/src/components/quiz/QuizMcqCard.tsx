@@ -1,4 +1,5 @@
 import type { ClientQuizItem } from "../../types/quiz";
+import { QuizFigureStrip } from "./QuizFigureStrip";
 
 export interface QuizMcqCardProps {
   item: ClientQuizItem;
@@ -75,6 +76,8 @@ export function QuizMcqCard({
       >
         {item.prompt}
       </p>
+
+      <QuizFigureStrip urls={item.figure_urls} captions={item.figure_captions} />
 
       {isMcq ? (
         <div

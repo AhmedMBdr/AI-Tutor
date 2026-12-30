@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { FileText, Loader2, Trash2 } from "lucide-react";
+import { FileText, Loader2 } from "lucide-react";
 import { useExamStore } from "../../state/examStore";
 import type { ExamJobStage } from "../../types/exam";
 import type { OcrModeChoice } from "../../types/prep";
+import { ExamLibraryItem } from "./ExamLibraryItem";
 
 const ACCEPTED_EXAM_FILES = ".pdf,.pptx,.docx,.md,.markdown,.png,.jpg,.jpeg,.webp";
 
@@ -32,12 +33,6 @@ const selectStyle: React.CSSProperties = {
   backgroundColor: "var(--bg-app)",
   color: "var(--text-primary)",
   fontSize: "12px",
-};
-
-const btnSmall: React.CSSProperties = {
-  display: "inline-flex", alignItems: "center", gap: "4px", height: "28px", padding: "0 10px",
-  borderRadius: "6px", border: "1px solid var(--border-subtle)",
-  backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)", fontSize: "12px",
 };
 
 export interface ExamLibraryCardProps {
@@ -181,68 +176,17 @@ export function ExamLibraryCard({ vaultValid }: ExamLibraryCardProps) {
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          {exams.map((exam) => {
-            const isDeleting = Boolean(deletingSlugs[exam.slug]);
-            return (
-              <div
-                key={exam.slug}
-                style={{
-                  display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px",
-                  padding: "8px 10px", borderRadius: "8px", backgroundColor: "var(--bg-app)",
-                  border: "1px solid var(--border-subtle)", flexWrap: "wrap",
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                  <span style={{ fontSize: "13px", fontWeight: 500 }}>{exam.title}</span>
-                  <span style={{ fontSize: "11.5px", color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }}>
-                    {exam.question_count} question{exam.question_count === 1 ? "" : "s"}
-                  </span>
-                  <span
-                    style={{
-                      fontSize: "11px", fontWeight: 600, padding: "1px 7px", borderRadius: "999px",
-                      backgroundColor: "rgba(168, 85, 247, 0.16)", border: "1px solid rgba(168, 85, 247, 0.45)",
-                      color: "var(--accent-quiz)", fontFamily: "var(--font-mono)",
-                    }}
-                  >
-                    {exam.dominant_format}
-                  </span>
-                </div>
-                {confirmDeleteSlug === exam.slug ? (
-                  <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                    <button
-                      type="button"
-                      disabled={isDeleting}
-                      onClick={() => void handleConfirmDelete(exam.slug)}
-                      style={{
-                        ...btnSmall, border: "none", backgroundColor: "var(--state-warn)", color: "#FFFFFF",
-                        fontWeight: 600, cursor: isDeleting ? "not-allowed" : "pointer",
-                      }}
-                    >
-                      {isDeleting ? "Deleting..." : "Confirm"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isDeleting}
-                      onClick={() => setConfirmDeleteSlug(null)}
-                      style={{ ...btnSmall, padding: "0 8px", cursor: isDeleting ? "not-allowed" : "pointer" }}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={isDeleting}
-                    onClick={() => setConfirmDeleteSlug(exam.slug)}
-                    style={{ ...btnSmall, cursor: isDeleting ? "not-allowed" : "pointer" }}
-                  >
-                    <Trash2 size={12} />
-                    {isDeleting ? "Deleting..." : "Delete"}
-                  </button>
-                )}
-              </div>
-            );
-          })}
+          {exams.map((exam) => (
+            <ExamLibraryItem
+              key={exam.slug}
+              exam={exam}
+              confirmingDelete={confirmDeleteSlug === exam.slug}
+              deleting={Boolean(deletingSlugs[exam.slug])}
+              onRequestDelete={setConfirmDeleteSlug}
+              onCancelDelete={() => setConfirmDeleteSlug(null)}
+              onConfirmDelete={(slug) => void handleConfirmDelete(slug)}
+            />
+          ))}
         </div>
       )}
     </section>
