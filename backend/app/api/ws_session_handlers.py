@@ -6,6 +6,7 @@ import binascii
 from collections.abc import Awaitable, Callable
 import contextlib
 import logging
+import time
 from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -139,6 +140,7 @@ class SessionSocketHandler:
         current = asyncio.current_task()
         try:
             stt = self.providers.get_stt()
+            t_stt = time.perf_counter()
             try:
                 stt_result = await stt.transcribe(
                     audio_bytes,
@@ -159,6 +161,7 @@ class SessionSocketHandler:
                 if not cancel_ev.is_set():
                     await self._send_error("stt_unavailable", str(exc) or exc.__class__.__name__)
                 return
+            stt_ms = round((time.perf_counter() - t_stt) * 1000.0, 2)
 
             if cancel_ev.is_set() or (
                 current is not None and (current.cancelled() or current.cancelling() > 0)
@@ -175,7 +178,11 @@ class SessionSocketHandler:
                     "type": "VOICE_TRANSCRIPT",
                     "text": transcript,
                     "language": self.orchestrator.language,
-                    "duration_s": round(stt_result.duration_s, 3),
+                    "duration_s": (
+                        round(stt_result.duration_s, 3)
+                        if stt_result.duration_s is not None
+                        else None
+                    ),
                 }
             )
             if cancel_ev.is_set() or (
@@ -191,7 +198,7 @@ class SessionSocketHandler:
                 pointed_element=pointed,
                 source="voice",
             )
-            await self.runner.start_turn(prepared)
+            await self.runner.start_turn(prepared, stt_ms=stt_ms)
         finally:
             if self._active_voice_task is current:
                 self._active_voice_task = None

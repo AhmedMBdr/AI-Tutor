@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 
 from app.models.settings import AppSettings
 from app.prep.exam_aligner import (
@@ -13,6 +14,7 @@ from app.prep.models import ExamAlignMode, ExamModeChoice
 from app.prep.text_utils import _chunk_markdown
 from app.prep.token_budget import estimate_tokens, render_objective_text_for_budget
 from app.providers.base import LLMProvider
+from app.session.telemetry import StageTimer, log_prep_timings
 from app.vault.exam_models import ExamDocument, LectureExamAlignment
 from app.vault.exam_store import ExamVaultStore
 from app.vault.manager import VaultManager, slugify
@@ -23,6 +25,7 @@ from app.vault.models import (
     ObjectiveSummary,
 )
 
+logger = logging.getLogger(__name__)
 _CHUNK_TOKEN_LIMIT = 2600
 
 
@@ -142,6 +145,8 @@ async def run_lecture_exam_align_job(
     if not grounded_md or not grounded_md.strip():
         grounded_md = synthesize_grounded_fallback(detail)
 
+    timer = StageTimer()
+    timer.start("align_ms")
     chunks = _chunk_markdown(grounded_md, _CHUNK_TOKEN_LIMIT)
     plan = await align_exam_to_lecture(
         exam,
@@ -155,6 +160,8 @@ async def run_lecture_exam_align_job(
         exam, plan, detail.objectives, llm_provider=llm_provider
     )
     patched = patch_objectives_exam_focus(detail.objectives, plan, alignment)
+    timer.stop("align_ms")
+    log_prep_timings(logger, f"exam-align:{lecture_slug}", timer.as_dict())
 
     updated_index = detail.index.model_copy(
         update={

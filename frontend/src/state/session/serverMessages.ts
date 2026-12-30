@@ -3,6 +3,7 @@ import type { QuizSlice } from "./actions/quiz";
 import type { BeatQueue } from "./beatQueue";
 import type { StoreCtx } from "./runtime";
 import type { TrackItems } from "./trackItems";
+import { ClientTurnTelemetry } from "./turnTelemetry";
 
 export type ServerMessageHandlerMap = {
   [K in ServerWsMessage["type"]]?: (
@@ -29,6 +30,7 @@ export function createServerMessageHandler(
     writePersistedMicMode,
     quizHandlers,
   } = deps;
+  const telemetry = new ClientTurnTelemetry();
 
   const handlers: ServerMessageHandlerMap = {
     SESSION_STATE: (msg) => {
@@ -70,6 +72,7 @@ export function createServerMessageHandler(
         return;
       }
       rt.turnDonePending = null;
+      telemetry.markTurnStarted(msg.turn_id);
       set((state) => ({
         activeTurnId: msg.turn_id,
         status: state.isPaused ? "paused" : "thinking",
@@ -92,6 +95,7 @@ export function createServerMessageHandler(
         turnId: msg.turn_id,
         beat: msg.beat,
       });
+      telemetry.markFirstBeat(msg.turn_id);
       void drainWorkQueue();
     },
 
@@ -108,6 +112,7 @@ export function createServerMessageHandler(
         mediaType: msg.media_type,
         chunkIndex: msg.chunk_index,
       });
+      telemetry.markFirstAudio(msg.turn_id);
     },
 
     BEAT_DONE: (msg) => {
@@ -127,6 +132,7 @@ export function createServerMessageHandler(
       ) {
         return;
       }
+      console.debug(telemetry.finishTurn(msg.turn_id, msg.timings));
       rt.turnDonePending = {
         turnId: msg.turn_id,
         objectiveComplete: msg.objective_complete,

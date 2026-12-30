@@ -4,8 +4,10 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import hashlib
+import logging
 from pathlib import Path
 import shutil
+import time
 import uuid
 
 from app.config import SettingsStore
@@ -36,12 +38,15 @@ from app.providers.vision import (
     LocalLlamaVisionProvider,
     OpenAICompatibleVisionProvider,
 )
+from app.session.telemetry import StageTimer, log_prep_timings
 from app.vault.exam_store import ExamVaultStore
 from app.vault.manager import VaultManager
 from app.vault.models import (
     DiagramDescription,
     LectureIndex,
 )
+
+logger = logging.getLogger(__name__)
 
 ExtractorFn = Callable[..., Awaitable[ExtractionResult]]
 
@@ -235,6 +240,7 @@ class PrepJobManager:
         owns_vision = False
         created_lecture_dir: Path | None = None
         lecture_persisted = False
+        timer = StageTimer()
 
         try:
             source_hash = await asyncio.to_thread(_hash_file_sha256, temp_file)
@@ -246,12 +252,14 @@ class PrepJobManager:
             created_lecture_dir = vm.lecture_dir(slug)
             assets_dir = vm.lecture_assets_dir(slug)
 
+            timer.start("extract_ms")
             extraction = await self._extractor(
                 temp_file,
                 assets_dir,
                 ocr_mode=ocr_mode,
                 cache_dir=Path(settings.docling_cache_dir),
             )
+            timer.stop("extract_ms")
 
             self._update_job(
                 job_id,
@@ -261,12 +269,15 @@ class PrepJobManager:
                 peak_rss_mb=extraction.peak_rss_mb,
             )
 
+            timer.start("figure_filter_ms")
             vision_provider, owns_vision, unavailable_reason = self._resolve_vision_provider(
                 settings, vision_mode
             )
             if owns_vision:
                 temp_vision = vision_provider
+            timer.stop("figure_filter_ms")
 
+            timer.start("vision_ground_ms")
             try:
                 if unavailable_reason is not None and extraction.diagrams:
                     diagrams = [
@@ -282,6 +293,7 @@ class PrepJobManager:
                         extraction.diagrams, assets_dir, vision_provider, skip_vision=(vision_mode == "skip")
                     )
             finally:
+                timer.stop("vision_ground_ms")
                 if owns_vision and temp_vision is not None:
                     await temp_vision.aclose()
                     temp_vision = None
@@ -292,23 +304,34 @@ class PrepJobManager:
             exam_doc = exam_plan = None
             if exam_slug:
                 self._update_job(job_id, stage="aligning_exam", progress=0.6, warnings=warnings)
+                t_align = time.perf_counter()
                 exam_doc, exam_plan = await align_for_upload(
                     exam_store=exam_store, exam_slug=exam_slug, exam_mode=exam_mode,
                     lecture_title=lecture_title, grounded_md=grounded_md, llm_provider=llm,
                 )
+                timer.add("exam_align_ms", (time.perf_counter() - t_align) * 1000.0)
+            else:
+                timer.add("exam_align_ms", 0.0)
 
             self._update_job(job_id, stage="building_objectives", progress=0.75, warnings=warnings)
+            timer.start("objective_build_ms")
             objectives = await build_objectives(
                 grounded_md, lecture_title=lecture_title, llm_provider=llm, exam_plan=exam_plan
             )
+            timer.stop("objective_build_ms")
 
             warnings = list(warnings)
             alignment = None
             if exam_doc is not None and exam_plan is not None:
+                t_align2 = time.perf_counter()
                 alignment, objectives, align_warnings = await finalize_upload_alignment(
                     exam=exam_doc, plan=exam_plan, objectives=objectives, llm_provider=llm
                 )
+                timer.add("exam_align_ms", (time.perf_counter() - t_align2) * 1000.0)
                 warnings.extend(align_warnings)
+
+            timer.start("style_quiz_ms")
+            timer.stop("style_quiz_ms")
 
             warnings.extend(check_figure_grounding(extraction.markdown, len(diagrams)))
             for obj in objectives:
@@ -331,7 +354,9 @@ class PrepJobManager:
                 exam_store.write_lecture_exam_alignment(slug, alignment)
             lecture_persisted = True
 
-            self._update_job(job_id, stage="ready", progress=1.0, lecture_slug=slug, warnings=warnings)
+            timings = timer.as_dict()
+            log_prep_timings(logger, f"prep:{slug}", timings)
+            self._update_job(job_id, stage="ready", progress=1.0, lecture_slug=slug, warnings=warnings, stage_timings_ms=timings)
         except asyncio.CancelledError:
             self._update_job(job_id, stage="failed", error="Prep job cancelled.")
             raise

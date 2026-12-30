@@ -48,6 +48,7 @@ class PrepJobStatus(BaseModel):
     error: str | None = None
     ocr_engine_used: str = ""
     peak_rss_mb: float | None = None
+    stage_timings_ms: dict[str, float] = Field(default_factory=dict)
 
 
 class ObjectiveUpdateRequest(BaseModel):

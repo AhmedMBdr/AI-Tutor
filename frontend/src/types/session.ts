@@ -1,7 +1,9 @@
 import type { Beat } from "./dsl";
+import type { TurnTimings } from "../state/session/turnTelemetry";
 import type { ObjectiveSummary } from "./prep";
 import type { QuizClientWsMessage, QuizServerWsMessage } from "./quiz";
 
+export type { TurnTimings } from "../state/session/turnTelemetry";
 export type { QuizClientWsMessage, QuizServerWsMessage } from "./quiz";
 
 export type SessionLanguage = "en" | "ar-EG";
@@ -163,7 +165,7 @@ export type ServerWsMessage =
       type: "VOICE_TRANSCRIPT";
       text: string;
       language: SessionLanguage;
-      duration_s?: number;
+      duration_s?: number | null;
     }
   | {
       type: "TURN_STARTED";
@@ -200,6 +202,7 @@ export type ServerWsMessage =
       committed_beat_count: number;
       objective_complete: boolean;
       had_think_leak?: boolean;
+      timings?: TurnTimings;
     }
   | { type: "TURN_CANCELLED"; turn_id: string }
   | { type: "BRANCH_OPENED"; turn_id?: string; branch: BranchRecord }

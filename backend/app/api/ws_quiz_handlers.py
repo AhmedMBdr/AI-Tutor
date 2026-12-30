@@ -4,6 +4,7 @@ import base64
 import binascii
 from collections.abc import Awaitable, Callable
 import logging
+import time
 from typing import Any, Literal
 
 from app.providers.base import VisionProvider
@@ -160,6 +161,7 @@ class QuizWsHandlers:
         student_elements = [e for e in raw_els if isinstance(e, dict)] if isinstance(raw_els, list) else None
         item_idx = next((i for i, it in enumerate(active.items) if it.item_id == item.item_id), active.current_index)
         has_next = (item_idx + 1) < len(active.items)
+        t_grade = time.perf_counter()
         try:
             outcome = await grade_quiz_submission(
                 item=item, objective=self.orchestrator.current_objective,
@@ -176,6 +178,7 @@ class QuizWsHandlers:
         except Exception as exc:
             await self._send_error("quiz_grade_error", str(exc) or exc.__class__.__name__)
             return
+        quiz_grade_ms = round((time.perf_counter() - t_grade) * 1000.0, 2)
 
         if isinstance(outcome, NeedsVerbalFallback):
             active.awaiting_verbal_walkthrough = True
@@ -190,7 +193,13 @@ class QuizWsHandlers:
         active.awaiting_verbal_walkthrough = False
         active.pending_student_elements = []
         self.orchestrator.quiz_manager.record_attempt(item.item_id, outcome.passed)
-        await self._safe_send({"type": "QUIZ_RESULT", **outcome.model_dump(mode="json")})
+        audio_payload, quiz_tts_ms = await self._synthesize_feedback_audio(item.item_id, outcome.feedback)
+        logger.info("[Quiz %s] grade=%.2fms tts=%.2fms", item.item_id, quiz_grade_ms, quiz_tts_ms)
+        await self._safe_send({
+            "type": "QUIZ_RESULT",
+            **outcome.model_dump(mode="json"),
+            "timings": {"quiz_grade_ms": quiz_grade_ms, "quiz_tts_ms": quiz_tts_ms},
+        })
         self.orchestrator.log_quiz_event(
             "quiz_attempt", objective_number=active.objective_number, item_id=item.item_id,
             passed=outcome.passed, attempt_number=outcome.attempt_number,
@@ -199,24 +208,29 @@ class QuizWsHandlers:
             format=item.format, source=item.source,
             exam_slug=active.exam_slug, exam_question_id=item.exam_question_id,
         )
-        await self._emit_feedback_audio(item.item_id, outcome.feedback)
+        if audio_payload is not None:
+            await self._safe_send(audio_payload)
 
-    async def _emit_feedback_audio(self, item_id: str, feedback: str) -> None:
+    async def _synthesize_feedback_audio(
+        self, item_id: str, feedback: str
+    ) -> tuple[dict[str, Any] | None, float]:
         text = feedback.strip()
         if not text:
-            return
+            return None, 0.0
+        t_tts = time.perf_counter()
         try:
             tts_res = await self.providers.get_tts().synthesize(text, language=self.orchestrator.language)
         except (ModelNotInstalledError, ProviderUnavailableError, Exception) as exc:
             logger.info("Skipping quiz feedback TTS: %s", exc)
-            return
+            return None, round((time.perf_counter() - t_tts) * 1000.0, 2)
+        tts_ms = round((time.perf_counter() - t_tts) * 1000.0, 2)
         if not tts_res.audio_bytes:
-            return
-        await self._safe_send({
+            return None, tts_ms
+        return {
             "type": "QUIZ_FEEDBACK_AUDIO", "item_id": item_id,
             "media_type": tts_res.media_type, "voice": tts_res.voice,
             "audio_b64": base64.b64encode(tts_res.audio_bytes).decode("ascii"),
-        })
+        }, tts_ms
 
     async def on_retry_quiz_item(self, raw_msg: dict[str, Any]) -> None:
         await self._cancel_active_work()

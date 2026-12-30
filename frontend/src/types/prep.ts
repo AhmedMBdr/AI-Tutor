@@ -27,6 +27,7 @@ export interface PrepJobStatus {
   error: string | null;
   ocr_engine_used: string;
   peak_rss_mb: number | null;
+  stage_timings_ms?: Record<string, number>;
 }
 
 export interface DiagramDescription {

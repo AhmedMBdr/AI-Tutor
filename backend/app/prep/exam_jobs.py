@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 import shutil
 from typing import Literal
@@ -19,9 +20,12 @@ from app.prep.jobs import (
 from app.prep.models import OcrModeChoice
 from app.prep.runner import extract_document
 from app.providers.registry import ProviderRegistry
+from app.session.telemetry import StageTimer, log_prep_timings
 from app.vault.exam_models import ExamDocument, ExamIndex
 from app.vault.exam_store import ExamVaultStore
 from app.vault.manager import VaultManager
+
+logger = logging.getLogger(__name__)
 
 ExamJobStage = Literal[
     "extracting",
@@ -122,6 +126,7 @@ class ExamJobManager:
         settings = self._settings_store.current
         created_exam_dir: Path | None = None
         exam_persisted = False
+        timer = StageTimer()
 
         try:
             source_hash = await asyncio.to_thread(_hash_file_sha256, temp_file)
@@ -134,21 +139,26 @@ class ExamJobManager:
             created_exam_dir = exam_store.exam_dir(slug)
             assets_dir = exam_store.exam_assets_dir(slug)
 
+            timer.start("extract_ms")
             extraction = await self._extractor(
                 temp_file,
                 assets_dir,
                 ocr_mode=ocr_mode,
                 cache_dir=Path(settings.docling_cache_dir),
             )
+            timer.stop("extract_ms")
 
             self._jobs[job_id] = self._jobs[job_id].model_copy(
                 update={"stage": "parsing_questions", "progress": 0.5}
             )
+            timer.start("parse_profile_ms")
             questions, style_profile, warnings = await parse_and_profile_exam(
                 extraction.markdown,
                 exam_title=exam_title,
                 llm_provider=self._registry.get_llm(),
             )
+            timer.stop("parse_profile_ms")
+            log_prep_timings(logger, f"exam:{slug}", timer.as_dict())
 
             self._jobs[job_id] = self._jobs[job_id].model_copy(
                 update={
