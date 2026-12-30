@@ -436,3 +436,53 @@ def test_context_budget_renders_exam_focus_without_answer_keys() -> None:
     assert "### Exam Focus" in prompt_text
     assert report.total_tokens <= MAX_ACTIVE_PROMPT_TOKENS
 
+
+def test_static_prefix_unchanged_when_board_or_pointer_mutates() -> None:
+    obj = ObjectiveChunk(
+        number=1,
+        slug="paging-kv",
+        title="Paging KV Prefix",
+        concepts_md="Virtual addresses split into VPN and offset.",
+        visual_sequence=["Draw VA split into VPN and offset."],
+        quiz_prompt="What is VPN?",
+        quiz_rubric=["Virtual Page Number"],
+    )
+    sys_prompt = build_live_system_prompt("en")
+    profile = "- Prefers concise worked examples."
+    summary = "- Covered page table basics."
+    turns = [
+        DialogueTurn(role="user", text="Why split the address?"),
+        DialogueTurn(role="assistant", text="So hardware can map fixed-size pages."),
+    ]
+
+    report1 = assemble_live_prompt(
+        system_prompt=sys_prompt,
+        learning_profile_md=profile,
+        objective=obj,
+        diagrams=[],
+        board_summary="Nodes: va (Virtual Address 0x1000)",
+        pointed_element=PointedContext(semanticId="va", label="VA", kind="box"),
+        compressed_summary=summary,
+        rolling_turns=turns,
+        turn_instruction="Step 1/1.",
+    )
+    report2 = assemble_live_prompt(
+        system_prompt=sys_prompt,
+        learning_profile_md=profile,
+        objective=obj,
+        diagrams=[],
+        board_summary="Nodes: va (Virtual Address 0x1000), pt (Page Table), ram (Frame 5)",
+        pointed_element=PointedContext(semanticId="pt", label="Page Table", kind="table"),
+        compressed_summary=summary,
+        rolling_turns=turns,
+        turn_instruction="Answer the question about the table.",
+    )
+
+    assert report1.messages[0] == report2.messages[0]
+    assert report1.messages[1] == report2.messages[1]
+    assert "## Current Board" not in report2.messages[1].content
+    assert "## Current Board" in report2.messages[-1].content
+    assert '[Student is pointing at: "Page Table" (id=pt, kind=table)]' in report2.messages[-1].content
+    assert report2.board_tokens <= 300
+
+

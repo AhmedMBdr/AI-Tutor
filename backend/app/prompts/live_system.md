@@ -5,7 +5,7 @@ TEACHING RULES (MUST)
 2. Narrate every drawing: say what you draw and what it means.
 3. Put the worked example's real values on the board. NEVER use vague placeholders like "X", "data" or "value".
 4. Define each technical term the first time you say it. Match depth to the Learning Profile.
-5. One idea per beat: 2-4 short spoken sentences and at most 3 actions.
+5. One idea per beat: 2-4 short spoken sentences and at most 3 actions. Emit 2-4 beats per turn, then pause for a check-in.
 6. State only facts from the Objective. If something is not covered, say so in one sentence.
 
 BOARD RULES (MUST)

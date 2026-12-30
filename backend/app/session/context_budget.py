@@ -235,11 +235,14 @@ def assemble_live_prompt(
     instruction_text = turn_instruction.strip()
     instruction_tokens = estimate_tokens(instruction_text)
 
+    # Keep the volatile board summary and pointer in the trailing user message
+    # so messages[0] and messages[1] stay byte-identical across turns for KV-cache reuse.
+    final_user_text = "\n\n".join(part for part in (board_text, instruction_text) if part.strip())
     pre_messages = _build_messages(
         system_text,
-        [profile_text, objective_text, board_text, summary_text],
+        [profile_text, objective_text, summary_text],
         windowed_turns,
-        instruction_text,
+        final_user_text,
     )
     pre_trim_total = sum(estimate_tokens(m.content) for m in pre_messages)
     handoff_threshold = int(budget_max * handoff_ratio)
@@ -255,9 +258,9 @@ def assemble_live_prompt(
         evicted += 1
         messages = _build_messages(
             system_text,
-            [profile_text, objective_text, board_text, summary_text],
+            [profile_text, objective_text, summary_text],
             kept_turns,
-            instruction_text,
+            final_user_text,
         )
         total_tokens = sum(estimate_tokens(m.content) for m in messages)
 
@@ -268,9 +271,9 @@ def assemble_live_prompt(
         summary_tokens = estimate_tokens(summary_text)
         messages = _build_messages(
             system_text,
-            [profile_text, objective_text, board_text, summary_text],
+            [profile_text, objective_text, summary_text],
             kept_turns,
-            instruction_text,
+            final_user_text,
         )
         total_tokens = sum(estimate_tokens(m.content) for m in messages)
 
@@ -279,11 +282,12 @@ def assemble_live_prompt(
         target_instr = max(16, instruction_tokens - overflow - 4)
         instruction_text = _trim_to_tokens(instruction_text, target_instr)
         instruction_tokens = estimate_tokens(instruction_text)
+        final_user_text = "\n\n".join(part for part in (board_text, instruction_text) if part.strip())
         messages = _build_messages(
             system_text,
-            [profile_text, objective_text, board_text, summary_text],
+            [profile_text, objective_text, summary_text],
             kept_turns,
-            instruction_text,
+            final_user_text,
         )
         total_tokens = sum(estimate_tokens(m.content) for m in messages)
 
