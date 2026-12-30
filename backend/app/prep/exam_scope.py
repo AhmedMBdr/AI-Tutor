@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from itertools import takewhile
 import json
 from pathlib import Path
 import re
@@ -25,7 +26,7 @@ _VISUAL_CUE_RE = re.compile(
 )
 _CHAPTER_LIST_RE = re.compile(
     r"(?i)\b(?:chapters?|ch\.?)\s*(\d{1,2}(?:\s*(?:[-–—]|to)\s*\d{1,2})?"
-    r"(?:\s*(?:,|and|or|&)\s*(?:(?:chapters?|ch\.?)\s*)?\d{1,2}(?:\s*(?:[-–—]|to)\s*\d{1,2})?)*)"
+    r"(?:\s*(?:,\s*(?:and|or|&)?|and|or|&)\s*(?:(?:chapters?|ch\.?)\s*)?\d{1,2}(?:\s*(?:[-–—]|to)\s*\d{1,2})?)*)"
 )
 _RANGE_RE = re.compile(r"(\d{1,2})\s*(?:[-–—]|to)\s*(\d{1,2})")
 _EXCLUSION_CUE_RE = re.compile(
@@ -35,7 +36,7 @@ _EXCLUSION_CUE_RE = re.compile(
     r"|without\s+(?:chapters?|ch\.?)|except\s+(?:for\s+)?(?:chapters?|ch\.?)"
     r"|does\s+not\s+(?:cover|include|assess|test)|only\s+as\s+(?:general\s+)?background|background\s+only)"
 )
-_SENTENCE_SPLIT_RE = re.compile(r"(?i)(?<!\bch)(?<!\bfig)\.\s+|[;\n]+")
+_SENTENCE_SPLIT_RE = re.compile(r"(?i)(?<!\bch)(?<!\bfig)\.\s+|;\s*|\n{2,}|\n(?=\s*#)")
 _CONTRAST_SPLIT_RE = re.compile(r"(?i)(?=\b(?:while|whereas|but|however|except|excluding)\b)")
 _TITLE_CHAPTER_RE = re.compile(r"(?i)(?:^|[\s_\-/(\[])(?:chapter|ch\.?)\s*[-_]?0*([1-9]\d?)(?=$|[\s_\-./)\]:,])")
 _HEADING_CHAPTER_RE = re.compile(r"(?i)^\s*(?:#{1,4}\s+)?(?:\*{1,2})?(?:chapter|ch\.?)\s*[-_:]?\s*0*([1-9]\d?)(?=$|[\s:.\-–—*)])")
@@ -66,6 +67,21 @@ def resolve_exam_slugs(exam_slug: str | None = None, exam_slugs: Sequence[str] |
     return list(dict.fromkeys(s for item in items if isinstance(item, str) for s in _parse_slug_string(item)))
 
 
+def _clean_stem(stem: str) -> str:
+    if not (_INLINE_ASSET_RE.search(stem) or _DIAGRAM_COMMENT_RE.search(stem)):
+        return stem
+    out: list[str] = []
+    for line in stem.splitlines():
+        if _INLINE_ASSET_RE.search(line) or _DIAGRAM_COMMENT_RE.search(line):
+            indent = line[: len(line) - len(line.lstrip(" \t"))]
+            body = _DIAGRAM_COMMENT_RE.sub(" ", _INLINE_ASSET_RE.sub(" ", line[len(indent) :]))
+            if body := re.sub(r"[ \t]+([.,;?])", r"\1", re.sub(r"[ \t]{2,}", " ", body)).strip():
+                out.append(f"{indent}{body}")
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def attach_exam_figures(
     markdown: str, questions: list[ExamQuestion], diagrams: list[ExtractedDiagram]
 ) -> tuple[list[ExamQuestion], list[DiagramDescription]]:
@@ -74,11 +90,9 @@ def attach_exam_figures(
         DiagramDescription(diagram_id=d.diagram_id, filename=d.filename, page_number=d.page_number, caption=d.caption or alt_by_file.get(d.filename, ""), status="vision_skipped", skip_reason="Exam figure extracted for quiz display.")
         for d in diagrams
     ]
-    known_files = {d.filename for d in diagrams}
-    id_to_file = {d.diagram_id: d.filename for d in diagrams}
+    known_files, id_to_file = {d.filename for d in diagrams}, {d.diagram_id: d.filename for d in diagrams}
     refs_by_q: list[list[str]] = [list(q.figure_refs) for q in questions]
     assigned: set[str] = {fn for refs in refs_by_q for fn in refs}
-    cleaned_stems: list[str] = []
 
     def _find_files(text: str) -> list[str]:
         raw = [fn for _, fn in _INLINE_ASSET_RE.findall(text)] + [id_to_file.get(did, "") for did in _DIAGRAM_COMMENT_RE.findall(text)]
@@ -89,18 +103,17 @@ def attach_exam_figures(
             refs_by_q[q_idx].append(fn)
         assigned.add(fn)
 
+    cleaned_stems: list[str] = []
     for idx, q in enumerate(questions):
         for fn in _find_files(q.stem):
             _link(idx, fn)
-        stem = _DIAGRAM_COMMENT_RE.sub(" ", _INLINE_ASSET_RE.sub(" ", q.stem))
-        cleaned_stems.append(re.sub(r"[ \t]+([.,;?])", r"\1", re.sub(r"[ \t]{2,}", " ", stem)).strip())
+        cleaned_stems.append(_clean_stem(q.stem))
 
     visual_cues = [bool(_VISUAL_CUE_RE.search(stem)) for stem in cleaned_stems]
     q_page: dict[int, int | None] = {}
     mentions: dict[str, tuple[int | None, int | None, bool]] = {}
     cur_page = active_q = None
-    cursor = 0
-    in_opts = saw_blank = False
+    cursor, in_opts, saw_blank = 0, False, False
     for raw_line in markdown.splitlines():
         if not raw_line.strip():
             saw_blank = True
@@ -154,12 +167,8 @@ def _extract_chapters_from_text(text: str) -> list[int]:
 
 def extract_exam_scope_metadata(markdown: str, questions: Sequence[ExamQuestion]) -> tuple[list[int], list[int]]:
     covered = {c for q in questions for c in _extract_chapters_from_text(q.section_hint)}
-    prose_lines: list[str] = []
-    for raw in markdown.splitlines():
-        if _Q_LINE_RE.match(raw) or _OPT_LINE_RE.match(raw):
-            break
-        prose_lines.append(raw)
-    excluded = {c for s in _SENTENCE_SPLIT_RE.split("\n".join(prose_lines)) for cl in _CONTRAST_SPLIT_RE.split(s) if _EXCLUSION_CUE_RE.search(cl) for c in _extract_chapters_from_text(cl)}
+    prose = "\n".join(takewhile(lambda raw: not (_Q_LINE_RE.match(raw) or _OPT_LINE_RE.match(raw)), markdown.splitlines()))
+    excluded = {c for s in _SENTENCE_SPLIT_RE.split(prose) for cl in _CONTRAST_SPLIT_RE.split(s) if _EXCLUSION_CUE_RE.search(cl) for c in _extract_chapters_from_text(cl)}
     if not covered:
         covered = {c for ln in markdown.splitlines() if ln.lstrip().startswith("#") for c in _extract_chapters_from_text(ln)} - excluded
     return sorted(covered), sorted(excluded - covered)
@@ -192,10 +201,7 @@ def merge_exams_for_alignment(
 ) -> tuple[ExamDocument, list[str]]:
     if not exams:
         raise ValueError("At least one exam is required for alignment.")
-    multi = len(exams) > 1
-    merged_questions: list[ExamQuestion] = []
-    warnings: list[str] = []
-    active_exams: list[ExamDocument] = []
+    multi, merged_questions, warnings, active_exams = len(exams) > 1, [], [], []
     for exam in exams:
         kept, warn = filter_exam_questions_by_scope(exam, lecture_chapter)
         if warn:
@@ -208,8 +214,7 @@ def merge_exams_for_alignment(
             merged_questions.append(q.model_copy(update={"question_id": qid, "number": len(merged_questions) + 1 if multi else q.number, "source_exam_slug": src_slug}))
 
     if not multi:
-        base = exams[0]
-        return base.model_copy(update={"index": base.index.model_copy(update={"question_count": len(merged_questions)}), "questions": merged_questions}), warnings
+        return exams[0].model_copy(update={"index": exams[0].index.model_copy(update={"question_count": len(merged_questions)}), "questions": merged_questions}), warnings
 
     src = active_exams or list(exams)
     fmt_set = {e.style_profile.dominant_format for e in src}
@@ -220,8 +225,7 @@ def merge_exams_for_alignment(
 
     mcq_lens = [len(q.options) for q in merged_questions if q.question_type == "mcq" and len(q.options) >= 2]
     opt_count = Counter(mcq_lens).most_common(1)[0][0] if mcq_lens else max((e.style_profile.option_count for e in src), default=0)
-    diffs = {e.style_profile.difficulty for e in src}
-    covered = sorted({c for e in src for c in e.style_profile.covered_chapters})
+    diffs, covered = {e.style_profile.difficulty for e in src}, sorted({c for e in src for c in e.style_profile.covered_chapters})
     excluded = sorted(set.intersection(*(set(e.style_profile.excluded_chapters) for e in exams)) - set(covered))
     merged_style = ExamStyleProfile(
         dominant_format=dominant, option_count=opt_count, difficulty=next(iter(diffs)) if len(diffs) == 1 else "mixed",
@@ -229,8 +233,7 @@ def merge_exams_for_alignment(
         distractor_style=_join_unique(e.style_profile.distractor_style for e in src),
         has_answer_key=any(q.correct_answer.strip() for q in merged_questions) or any(e.style_profile.has_answer_key for e in src),
         section_summary=list(dict.fromkeys(s for e in src for s in e.style_profile.section_summary))[:20],
-        style_summary=_join_unique(e.style_profile.style_summary for e in src),
-        covered_chapters=covered, excluded_chapters=excluded,
+        style_summary=_join_unique(e.style_profile.style_summary for e in src), covered_chapters=covered, excluded_chapters=excluded,
     )
     merged_diagrams = [d for e in exams for d in e.diagrams]
     merged_index = ExamIndex(

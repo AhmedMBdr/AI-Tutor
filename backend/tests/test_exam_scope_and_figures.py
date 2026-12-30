@@ -456,3 +456,72 @@ def test_backward_compatible_pre_phase_7_schemas() -> None:
 
     req = AlignExamRequest.model_validate({"exam_slug": "legacy-exam"})
     assert req.exam_slugs == []
+
+
+def test_extract_scope_handles_oxford_comma_and_wrapped_pdf_lines() -> None:
+    markdown = (
+        "# CS 301 Mock Exam\n\n"
+        "Chapters 1, 4, and 7 are not covered on this exam.\n"
+        "Chapter 10 appears in the supplied reference\n"
+        "only as general background and is not\n"
+        "assigned a separate question block.\n"
+        "## Chapter 2 - Processes\n"
+        "1. What is a PCB?\n"
+    )
+    questions = [
+        ExamQuestion(
+            question_id="q-001",
+            number=1,
+            section_hint="Chapters 2, 3, and 5",
+            stem="What is a PCB?",
+        )
+    ]
+
+    covered, excluded = extract_exam_scope_metadata(markdown, questions)
+    assert covered == [2, 3, 5]
+    assert {1, 4, 7, 10} <= set(excluded)
+
+
+def test_attach_exam_figures_preserves_code_indentation_in_stems() -> None:
+    indented_code_stem = (
+        "What does this Python function return?\n"
+        "```python\n"
+        "def fib(n):\n"
+        "    if n <= 1:\n"
+        "        return n\n"
+        "    return fib(n - 1) + fib(n - 2)\n"
+        "```"
+    )
+    mixed_stem = (
+        "Trace the circuit in ![Diagram 1](assets/fig-001.png) for this code:\n"
+        "    if ready:\n"
+        "        dispatch()"
+    )
+    questions = [
+        ExamQuestion(
+            question_id="q-001",
+            number=1,
+            question_type="short_answer",
+            stem=indented_code_stem,
+        ),
+        ExamQuestion(
+            question_id="q-002",
+            number=2,
+            question_type="short_answer",
+            stem=mixed_stem,
+        ),
+    ]
+    extracted = [
+        ExtractedDiagram(
+            diagram_id="fig-001",
+            filename="fig-001.png",
+            page_number=1,
+            caption="Circuit",
+        )
+    ]
+
+    updated, _ = attach_exam_figures("", questions, extracted)
+    assert updated[0].stem == indented_code_stem
+    assert updated[1].figure_refs == ["fig-001.png"]
+    assert "![Diagram 1]" not in updated[1].stem
+    assert "    if ready:\n        dispatch()" in updated[1].stem
