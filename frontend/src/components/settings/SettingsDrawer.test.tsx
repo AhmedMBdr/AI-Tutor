@@ -254,4 +254,89 @@ describe("SettingsDrawer", () => {
     });
     expect(liveReasoning.value).toBe("off");
   });
+
+  it("saves llama-server URL via Section 2 Save URL button", async () => {
+    const onSaved = vi.fn<() => void>();
+    render(<SettingsDrawer onSaved={onSaved} />);
+    fireEvent.click(screen.getByRole("button", { name: /^settings$/i }));
+
+    const urlInput = (await screen.findByLabelText(/llama-server url/i)) as HTMLInputElement;
+    fireEvent.change(urlInput, { target: { value: "http://127.0.0.1:9090" } });
+    expect(systemApi.saveSettings).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /save url/i }));
+    await waitFor(() => expect(systemApi.saveSettings).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(systemApi.saveSettings).mock.calls[0][0].llama_server_url).toBe("http://127.0.0.1:9090");
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves unsaved text drafts across reopen fetch and in-flight immediate saves", async () => {
+    let resolveReopenFetch!: (value: AppSettings) => void;
+    let resolveImmediateSave!: (value: AppSettings) => void;
+    vi.mocked(systemApi.fetchSettings)
+      .mockResolvedValueOnce(structuredClone(baseSettings))
+      .mockImplementationOnce(
+        () => new Promise<AppSettings>((resolve) => { resolveReopenFetch = resolve; }),
+      );
+    vi.mocked(systemApi.saveSettings).mockImplementationOnce(
+      () => new Promise<AppSettings>((resolve) => { resolveImmediateSave = resolve; }),
+    );
+
+    render(<SettingsDrawer />);
+    const trigger = screen.getByRole("button", { name: /^settings$/i });
+
+    fireEvent.click(trigger);
+    await screen.findByLabelText(/obsidian vault path/i);
+    fireEvent.click(screen.getByRole("button", { name: /close settings/i }));
+    fireEvent.click(trigger);
+
+    const vaultInput = screen.getByLabelText(/obsidian vault path/i) as HTMLInputElement;
+    fireEvent.change(vaultInput, { target: { value: "D:\\UnsavedVault" } });
+
+    await act(async () => {
+      resolveReopenFetch(structuredClone(baseSettings));
+      await Promise.resolve();
+    });
+    expect(vaultInput.value).toBe("D:\\UnsavedVault");
+
+    fireEvent.click(screen.getByRole("button", { name: /edge tts/i }));
+    const urlInput = screen.getByLabelText(/llama-server url/i) as HTMLInputElement;
+    fireEvent.change(urlInput, { target: { value: "http://127.0.0.1:8088" } });
+
+    await act(async () => {
+      resolveImmediateSave({
+        ...structuredClone(baseSettings),
+        providers: { ...baseSettings.providers, tts_provider: "edge_tts" },
+      });
+      await Promise.resolve();
+    });
+    expect(urlInput.value).toBe("http://127.0.0.1:8088");
+    expect(vaultInput.value).toBe("D:\\UnsavedVault");
+  });
+
+  it("decouples immediate toggle saves and rollbacks from unsaved text drafts", async () => {
+    vi.mocked(systemApi.saveSettings)
+      .mockImplementationOnce(async (payload) => structuredClone(payload))
+      .mockRejectedValueOnce(new Error("Toggle rejected"));
+
+    render(<SettingsDrawer />);
+    fireEvent.click(screen.getByRole("button", { name: /^settings$/i }));
+
+    const urlInput = (await screen.findByLabelText(/llama-server url/i)) as HTMLInputElement;
+    fireEvent.change(urlInput, { target: { value: "ht" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /edge tts/i }));
+    await waitFor(() => expect(systemApi.saveSettings).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(systemApi.saveSettings).mock.calls[0][0].llama_server_url).toBe("http://127.0.0.1:8081");
+    expect(vi.mocked(systemApi.saveSettings).mock.calls[0][0].providers.tts_provider).toBe("edge_tts");
+    expect(urlInput.value).toBe("ht");
+
+    const liveReasoning = screen.getByLabelText(/live reasoning/i) as HTMLSelectElement;
+    fireEvent.change(liveReasoning, { target: { value: "off" } });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Toggle rejected");
+    expect(liveReasoning.value).toBe("low");
+    expect(urlInput.value).toBe("ht");
+  });
 });

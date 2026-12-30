@@ -18,7 +18,10 @@ export interface VaultAndLlamaSectionProps {
   settings: AppSettings;
   health: HealthResponse | null;
   saving: boolean;
-  onDraftChange: (updater: (cur: AppSettings) => AppSettings) => void;
+  onDraftField: <K extends "obsidian_vault_path" | "llama_server_url">(
+    key: K,
+    value: AppSettings[K],
+  ) => void;
   onImmediateChange: (updater: (cur: AppSettings) => AppSettings) => void;
   onSaveDraft: () => void;
   onLlamaChanged: () => void;
@@ -40,7 +43,7 @@ export function VaultAndLlamaSection({
   settings,
   health,
   saving,
-  onDraftChange,
+  onDraftField,
   onImmediateChange,
   onSaveDraft,
   onLlamaChanged,
@@ -91,10 +94,7 @@ export function VaultAndLlamaSection({
               style={inputStyle}
               value={settings.obsidian_vault_path}
               placeholder="D:\Obsidian\MyVault"
-              onChange={(e) => {
-                const value = e.target.value;
-                onDraftChange((cur) => ({ ...cur, obsidian_vault_path: value }));
-              }}
+              onChange={(e) => onDraftField("obsidian_vault_path", e.target.value)}
             />
             <button
               type="button"
@@ -153,16 +153,19 @@ export function VaultAndLlamaSection({
 
         <label style={fieldStyle}>
           <span>llama-server URL</span>
-          <input
-            type="text"
-            aria-label="llama-server URL"
-            style={inputStyle}
-            value={settings.llama_server_url}
-            onChange={(e) => {
-              const value = e.target.value;
-              onDraftChange((cur) => ({ ...cur, llama_server_url: value }));
-            }}
-          />
+          <div style={{ display: "flex", gap: "6px" }}>
+            <input
+              type="text"
+              aria-label="llama-server URL"
+              style={inputStyle}
+              value={settings.llama_server_url}
+              onChange={(e) => onDraftField("llama_server_url", e.target.value)}
+            />
+            <button type="button" style={primaryBtnStyle} disabled={saving} onClick={onSaveDraft}>
+              <Save size={12} />
+              Save URL
+            </button>
+          </div>
         </label>
 
         <div style={hintTextStyle}>
