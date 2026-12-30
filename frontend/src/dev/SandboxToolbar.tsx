@@ -21,6 +21,9 @@ export interface SandboxToolbarProps {
   onEquationModeChange: (mode: EquationRenderMode) => void;
   onSaveBoard: () => void;
   onTestDraw: () => void;
+  onTcpSequenceDemo?: () => void;
+  onProcessStateDemo?: () => void;
+  onFigureDemo?: () => void;
 }
 
 const toolbarControlStyle: CSSProperties = {
@@ -62,6 +65,9 @@ export function SandboxToolbar({
   onEquationModeChange,
   onSaveBoard,
   onTestDraw,
+  onTcpSequenceDemo,
+  onProcessStateDemo,
+  onFigureDemo,
 }: SandboxToolbarProps) {
   const isComplete = beatIndex >= totalBeats;
 
@@ -170,6 +176,22 @@ export function SandboxToolbar({
       >
         Test Draw
       </button>
+
+      {onTcpSequenceDemo && (
+        <button type="button" onClick={onTcpSequenceDemo} disabled={stepping} style={toolbarControlStyle}>
+          TCP Seq
+        </button>
+      )}
+      {onProcessStateDemo && (
+        <button type="button" onClick={onProcessStateDemo} disabled={stepping} style={toolbarControlStyle}>
+          Proc State
+        </button>
+      )}
+      {onFigureDemo && (
+        <button type="button" onClick={onFigureDemo} disabled={stepping} style={toolbarControlStyle}>
+          Figure Demo
+        </button>
+      )}
 
       {activeBranchTitle && (
         <span

@@ -3,12 +3,18 @@ import type { BinaryFileData } from "@excalidraw/excalidraw/types";
 import type { Beat, WhiteboardAction } from "../types/dsl";
 import type { EquationRenderMode } from "../types/system";
 import type { BoardRenderPayload } from "./boardAdapter";
+import { compileMermaid } from "./excalidraw/mermaidCompiler";
 import { sceneToElements } from "./excalidraw/sceneToElements";
 import {
   scrollIfOutsideViewport,
   shouldScrollToElements,
 } from "./excalidraw/viewport";
-import { SceneLayoutEngine, type PlacedNode } from "./layout/engine";
+import {
+  SceneLayoutEngine,
+  type CompileMermaidFn,
+  type LoadFigureImageFn,
+  type PlacedNode,
+} from "./layout/engine";
 import {
   boxesOverlap,
   MIN_ELEMENT_GAP,
@@ -41,6 +47,8 @@ export interface WhiteboardLayoutEngineOptions {
   equationMode?: EquationRenderMode;
   convertElements?: ConvertElementsFn;
   svgLoader?: () => Promise<typeof import("./equationSvg")>;
+  compileMermaid?: CompileMermaidFn;
+  loadFigureImage?: LoadFigureImageFn;
 }
 
 function selectElementsForItems(
@@ -61,7 +69,8 @@ function selectElementsForItems(
     }
     return (
       (typeof cd.semanticId === "string" && itemIds.has(cd.semanticId)) ||
-      (typeof cd.tableId === "string" && itemIds.has(cd.tableId))
+      (typeof cd.tableId === "string" && itemIds.has(cd.tableId)) ||
+      (typeof cd.diagramId === "string" && itemIds.has(cd.diagramId))
     );
   });
 }
@@ -75,15 +84,24 @@ function selectFilesForItems(
     return Array.from(files);
   }
   const addedFileIds = new Set<string>();
+  const mermaidPrefixes: string[] = [];
   for (const item of items) {
     if (item.type === "node" && item.equationSvg) {
       addedFileIds.add(item.equationSvg.fileId);
+    } else if (item.type === "figure" && item.image) {
+      addedFileIds.add(item.image.fileId);
+    } else if (item.type === "mermaid") {
+      mermaidPrefixes.push(`${item.id}__`);
     }
   }
-  if (addedFileIds.size === 0) {
+  if (addedFileIds.size === 0 && mermaidPrefixes.length === 0) {
     return [];
   }
-  return files.filter((file) => addedFileIds.has(file.id));
+  return files.filter(
+    (file) =>
+      addedFileIds.has(file.id) ||
+      mermaidPrefixes.some((prefix) => file.id.startsWith(prefix)),
+  );
 }
 
 export class WhiteboardLayoutEngine {
@@ -95,7 +113,13 @@ export class WhiteboardLayoutEngine {
     this.core = new SceneLayoutEngine({
       equationMode: options.equationMode,
       svgLoader: options.svgLoader,
+      compileMermaid: options.compileMermaid ?? compileMermaid,
+      loadFigureImage: options.loadFigureImage,
     });
+  }
+
+  setLoadFigureImage(loader?: LoadFigureImageFn): void {
+    this.core.setLoadFigureImage(loader);
   }
 
   setEquationMode(mode: EquationRenderMode): void {

@@ -25,7 +25,7 @@ import {
   WhiteboardLayoutEngine,
   type SceneGraph,
 } from "../../whiteboard/layoutEngine";
-import { createBoardSync } from "./boardSync";
+import { createBoardSync, createLectureFigureLoader } from "./boardSync";
 import { createSessionRuntime } from "./runtime";
 
 function extractPayloadIds(payload: BoardRenderPayload): string[] {
@@ -227,5 +227,37 @@ describe("createBoardSync deferred restore & detached serialization", () => {
     expect(extractPayloadIds(rendered[0]!.payload)).toContain(
       "live_node_after_corrupt",
     );
+  });
+
+  it("createLectureFigureLoader resolves matching lecture_figures and safely returns null when absent", async () => {
+    const emptyLoader = createLectureFigureLoader(() => []);
+    expect(await emptyLoader("missing_fig")).toBeNull();
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(new Uint8Array([137, 80, 78, 71]), {
+        status: 200,
+        headers: { "Content-Type": "image/png" },
+      }),
+    );
+
+    const loader = createLectureFigureLoader(() => [
+      {
+        diagram_id: "fig_cpu_01",
+        filename: "fig_cpu_01.png",
+        asset_url: "/api/prep/lectures/cs101/assets/fig_cpu_01.png",
+        caption: "CPU Datapath",
+        page_number: 3,
+      },
+    ]);
+
+    const loaded = await loader("fig_cpu_01");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/prep/lectures/cs101/assets/fig_cpu_01.png",
+    );
+    expect(loaded).not.toBeNull();
+    expect(loaded!.fileId).toBe("fig_file_fig_cpu_01");
+    expect(loaded!.assetUrl).toBe("/api/prep/lectures/cs101/assets/fig_cpu_01.png");
+    expect(loaded!.dataUrl.startsWith("data:image/png;base64,")).toBe(true);
+    fetchSpy.mockRestore();
   });
 });

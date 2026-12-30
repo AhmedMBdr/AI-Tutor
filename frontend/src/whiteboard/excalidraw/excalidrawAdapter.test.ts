@@ -483,4 +483,60 @@ describe("createExcalidrawAdapter", () => {
     adapter.clearForQuiz({ opaque: { elements: [starterEl], files: {} } });
     expect(mock.updateScene).toHaveBeenCalledWith({ elements: [starterEl] });
   });
+
+  it("test_clear_for_quiz_clears_stale_files_and_get_student_elements_ignores_mermaid_and_figure", () => {
+    const mock = makeFakeApi();
+    const adapter = createExcalidrawAdapter(mock.api);
+
+    const staleFile: BinaryFileData = {
+      id: "stale_fig_file" as BinaryFileData["id"],
+      dataURL: "data:image/png;base64,AAAA" as DataURL,
+      mimeType: "image/png",
+      created: 1,
+    };
+    const mermaidPart = makeElement({
+      id: "tcp_seq__box1",
+      customData: {
+        semanticId: "tcp_seq__box1",
+        diagramId: "tcp_seq",
+        label: "TCP Handshake",
+        kind: "mermaid_part",
+      },
+    });
+    const figureEl = makeElement({
+      id: "cpu_fig",
+      type: "image",
+      customData: {
+        semanticId: "cpu_fig",
+        label: "CPU Datapath",
+        kind: "figure",
+        figureId: "fig_cpu_01",
+      },
+    });
+    const studentStroke = makeElement({
+      id: "student_ink_1",
+      type: "freedraw",
+      x: 10,
+      y: 20,
+      width: 50,
+      height: 30,
+    });
+
+    adapter.render(
+      {
+        opaque: {
+          elements: [mermaidPart, figureEl, studentStroke],
+          files: { [staleFile.id]: staleFile },
+        },
+      },
+      [],
+    );
+
+    expect(Object.keys(mock.getFiles())).toEqual(["stale_fig_file"]);
+    expect(adapter.getStudentElements().map((e) => e.id)).toEqual(["student_ink_1"]);
+
+    adapter.clearForQuiz();
+    expect(Object.keys(mock.getFiles())).toEqual([]);
+    expect(mock.updateScene).toHaveBeenLastCalledWith({ elements: [] });
+  });
 });

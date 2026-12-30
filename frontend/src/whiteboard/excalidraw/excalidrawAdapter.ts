@@ -82,7 +82,7 @@ function hasSemanticId(el: ExcalidrawElement): boolean {
   return typeof cd?.semanticId === "string" && cd.semanticId.length > 0;
 }
 
-function extractStudentElements(
+export function extractStudentElements(
   elements: readonly ExcalidrawElement[],
 ): StudentBoardElement[] {
   const studentRaw = elements.filter((el) => !el.isDeleted && !hasSemanticId(el));
@@ -158,7 +158,8 @@ export function createExcalidrawAdapter(
           }
           return (
             (typeof cd.semanticId === "string" && idSet.has(cd.semanticId)) ||
-            (typeof cd.tableId === "string" && idSet.has(cd.tableId))
+            (typeof cd.tableId === "string" && idSet.has(cd.tableId)) ||
+            (typeof cd.diagramId === "string" && idSet.has(cd.diagramId))
           );
         });
         if (matching.length > 0) {
@@ -215,6 +216,12 @@ export function createExcalidrawAdapter(
     },
 
     clearForQuiz(starterPayload?: BoardRenderPayload): void {
+      const existingFiles = api.getFiles?.();
+      if (existingFiles && typeof existingFiles === "object") {
+        for (const fileKey of Object.keys(existingFiles)) {
+          delete existingFiles[fileKey];
+        }
+      }
       if (starterPayload) {
         adapter.render(starterPayload, []);
         return;

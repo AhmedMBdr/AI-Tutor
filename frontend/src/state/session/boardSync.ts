@@ -1,11 +1,95 @@
+import type { FigureRef } from "../../types/session";
 import type { EquationRenderMode } from "../../types/system";
 import type { BoardAdapter } from "../../whiteboard/boardAdapter";
+import type { LoadFigureImageFn } from "../../whiteboard/layout/engine";
 import type { WhiteboardLayoutEngine } from "../../whiteboard/layoutEngine";
 import type { PointedElement } from "../../whiteboard/pointerTracker";
+import type { LoadedFigurePayload } from "../../whiteboard/scene/types";
+import { rehydrateFigureFiles } from "../../whiteboard/sceneSerializer";
 import type { StoreCtx } from "./runtime";
 import type { TrackItems } from "./trackItems";
 
 export type BoardSync = ReturnType<typeof createBoardSync>;
+
+const DEFAULT_FIGURE_WIDTH = 640;
+const DEFAULT_FIGURE_HEIGHT = 420;
+
+async function blobToDataUrl(blob: Blob, mime: string): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
+async function measureBlobDimensions(
+  blob: Blob,
+): Promise<{ width: number; height: number }> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bmp = await createImageBitmap(blob);
+      const dims = { width: bmp.width, height: bmp.height };
+      bmp.close?.();
+      if (dims.width > 0 && dims.height > 0) {
+        return dims;
+      }
+    } catch {
+      // Fall through to default dimensions in headless/jsdom environments.
+    }
+  }
+  return { width: DEFAULT_FIGURE_WIDTH, height: DEFAULT_FIGURE_HEIGHT };
+}
+
+export function createLectureFigureLoader(
+  getFigures: () => readonly FigureRef[],
+): LoadFigureImageFn {
+  return async (figureId: string): Promise<LoadedFigurePayload | null> => {
+    const figures = getFigures() ?? [];
+    const match = figures.find(
+      (ref) => ref.diagram_id === figureId || ref.filename === figureId,
+    );
+    if (!match) {
+      return null;
+    }
+    const resp = await fetch(match.asset_url);
+    if (!resp.ok) {
+      return null;
+    }
+    const blob = await resp.blob();
+    const mime = blob.type || "image/png";
+    const dataUrl = await blobToDataUrl(blob, mime);
+    const { width, height } = await measureBlobDimensions(blob);
+    return {
+      fileId: `fig_file_${match.diagram_id}`,
+      mime,
+      dataUrl,
+      assetUrl: match.asset_url,
+      naturalWidth: width,
+      naturalHeight: height,
+      created: Date.now(),
+    };
+  };
+}
+
+function hasMissingFigureFiles(
+  elements: readonly unknown[],
+  files: Record<string, unknown>,
+): boolean {
+  for (const raw of elements) {
+    if (!raw || typeof raw !== "object") continue;
+    const el = raw as Record<string, unknown>;
+    if (el.isDeleted || el.type !== "image" || typeof el.fileId !== "string") {
+      continue;
+    }
+    if (files[el.fileId]) continue;
+    const cd = el.customData as Record<string, unknown> | undefined;
+    if (typeof cd?.figureAssetUrl === "string" && cd.figureAssetUrl.length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function createBoardSync(
   ctx: Pick<StoreCtx, "set" | "rt" | "engine">,
@@ -75,12 +159,33 @@ export function createBoardSync(
       WhiteboardLayoutEngine["loadSnapshot"]
     >[0]["files"];
 
+    const scheduleFigureRehydration = (
+      elements: typeof restoredElements,
+      files: typeof restoredFiles,
+    ) => {
+      const filesMap = (files ?? {}) as Record<string, unknown>;
+      if (!hasMissingFigureFiles(elements, filesMap)) {
+        return;
+      }
+      void rehydrateFigureFiles(elements, files ?? {}).then((hydrated) => {
+        if (!rt.board) return;
+        const latestElements = engine.getElements();
+        const latestFiles = engine.getFiles();
+        engine.loadSnapshot({
+          elements: latestElements,
+          files: { ...hydrated, ...latestFiles },
+        });
+        syncEngineToBoard();
+      });
+    };
+
     if (currentElements.length === 0) {
       engine.loadSnapshot({
         elements: restoredElements,
         files: restoredFiles,
       });
       syncEngineToBoard();
+      scheduleFigureRehydration(restoredElements, restoredFiles);
       return;
     }
 
@@ -89,11 +194,13 @@ export function createBoardSync(
       ...restoredElements.filter((el) => !currentIds.has(el.id)),
       ...currentElements,
     ];
+    const mergedFiles = { ...restoredFiles, ...currentFiles };
     engine.loadSnapshot({
       elements: mergedElements,
-      files: { ...restoredFiles, ...currentFiles },
+      files: mergedFiles,
     });
     syncEngineToBoard(currentElements.map((el) => el.id));
+    scheduleFigureRehydration(mergedElements, mergedFiles);
   };
 
   const restoreSavedBoard = (rawScene: Record<string, unknown> | null) => {

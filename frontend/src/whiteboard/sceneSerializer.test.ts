@@ -124,6 +124,7 @@ vi.mock("@excalidraw/excalidraw", () => ({
 import App from "../App";
 import { WhiteboardLayoutEngine, type LayoutApplyResult } from "./layoutEngine";
 import {
+  rehydrateFigureFiles,
   restoreBoardFromExcalidraw,
   serializeBoardToExcalidraw,
 } from "./sceneSerializer";
@@ -337,6 +338,90 @@ describe("sceneSerializer", () => {
     const restored = restoreBoardFromExcalidraw(serialized);
     expect(mockRestore).not.toHaveBeenCalled();
     expect(restored.elements[0]?.customData?.semanticId).toBe("node_fallback");
+  });
+
+  it("test_serialize_strips_figure_asset_binary_files_and_preserves_url", async () => {
+    const elements = [
+      {
+        id: "cpu_fig",
+        type: "image",
+        fileId: "file_cpu_fig",
+        x: 400,
+        y: 120,
+        width: 480,
+        height: 240,
+        isDeleted: false,
+        customData: {
+          semanticId: "cpu_fig",
+          label: "CPU Datapath",
+          kind: "figure",
+          figureId: "fig_cpu_01",
+          figureAssetUrl: "/api/prep/lectures/cs101/assets/fig_cpu_01.png",
+        },
+      },
+      {
+        id: "eq_1",
+        type: "image",
+        fileId: "file_eq_1",
+        x: 80,
+        y: 120,
+        width: 280,
+        height: 90,
+        isDeleted: false,
+        customData: {
+          semanticId: "eq_1",
+          label: "E = mc^2",
+          kind: "equation",
+        },
+      },
+    ] as unknown as ExcalidrawElement[];
+
+    const files: BinaryFiles = {
+      file_cpu_fig: {
+        id: "file_cpu_fig" as BinaryFileData["id"],
+        mimeType: "image/png",
+        dataURL: "data:image/png;base64,HUGEBASE64PAYLOAD" as DataURL,
+        created: 1700000000000,
+      },
+      file_eq_1: {
+        id: "file_eq_1" as BinaryFileData["id"],
+        mimeType: "image/svg+xml",
+        dataURL: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" as DataURL,
+        created: 1700000000000,
+      },
+    };
+
+    const serialized = serializeBoardToExcalidraw(
+      elements,
+      { viewBackgroundColor: "#F8FCFF" },
+      files,
+    );
+
+    expect(serialized.files.file_cpu_fig).toBeUndefined();
+    expect(serialized.files.file_eq_1?.mimeType).toBe("image/svg+xml");
+    const serializedFig = serialized.elements.find((e) => e.id === "cpu_fig");
+    expect(
+      (serializedFig?.customData as Record<string, unknown> | undefined)
+        ?.figureAssetUrl,
+    ).toBe("/api/prep/lectures/cs101/assets/fig_cpu_01.png");
+
+    // Re-hydrating on restore fetches only the missing figure asset URL
+    const fetchAsset = vi.fn(async (assetUrl: string) => ({
+      mimeType: "image/png",
+      dataURL: `data:image/png;base64,REHYDRATED(${assetUrl})`,
+    }));
+    const rehydrated = await rehydrateFigureFiles(
+      serialized.elements,
+      serialized.files,
+      fetchAsset,
+    );
+
+    expect(fetchAsset).toHaveBeenCalledTimes(1);
+    expect(fetchAsset).toHaveBeenCalledWith(
+      "/api/prep/lectures/cs101/assets/fig_cpu_01.png",
+    );
+    expect(rehydrated.file_cpu_fig?.dataURL).toContain("REHYDRATED");
+    expect(rehydrated.file_eq_1?.mimeType).toBe("image/svg+xml");
   });
 });
 

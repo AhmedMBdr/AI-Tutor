@@ -2,6 +2,8 @@ import type { Beat, WhiteboardAction, ZoneName } from "../../types/dsl";
 import type { EquationRenderMode } from "../../types/system";
 import {
   createEmptySceneGraph,
+  type CompiledMermaidPayload,
+  type LoadedFigurePayload,
   type SceneGraph,
   type SceneItem,
 } from "../scene/types";
@@ -10,6 +12,8 @@ import { applyAddTable } from "./actions/addTable";
 import { applyAnnotate } from "./actions/annotate";
 import { applyConnect } from "./actions/connect";
 import { applyHighlight } from "./actions/highlight";
+import { applyRenderMermaid } from "./actions/renderMermaid";
+import { applyShowFigure } from "./actions/showFigure";
 import { BranchStack } from "./branchStack";
 import {
   advanceZoneCursor,
@@ -29,6 +33,15 @@ export interface PlacedNode {
   elementIds: string[];
 }
 
+export type CompileMermaidFn = (
+  code: string,
+  label: string,
+) => Promise<CompiledMermaidPayload>;
+
+export type LoadFigureImageFn = (
+  figureId: string,
+) => Promise<LoadedFigurePayload | null>;
+
 export interface LayoutState {
   scene: SceneGraph;
   nodes: Map<string, PlacedNode>;
@@ -36,11 +49,15 @@ export interface LayoutState {
   seq: number;
   equationMode: EquationRenderMode;
   svgLoader?: () => Promise<typeof import("../equationSvg")>;
+  compileMermaid?: CompileMermaidFn;
+  loadFigureImage?: LoadFigureImageFn;
 }
 
 export interface SceneLayoutEngineOptions {
   equationMode?: EquationRenderMode;
   svgLoader?: () => Promise<typeof import("../equationSvg")>;
+  compileMermaid?: CompileMermaidFn;
+  loadFigureImage?: LoadFigureImageFn;
 }
 
 export interface SceneApplyResult {
@@ -95,32 +112,21 @@ export class SceneLayoutEngine {
       seq: 0,
       equationMode: options.equationMode ?? "unicode",
       svgLoader: options.svgLoader,
+      compileMermaid: options.compileMermaid,
+      loadFigureImage: options.loadFigureImage,
     };
   }
 
-  setEquationMode(mode: EquationRenderMode): void {
-    this.state.equationMode = mode;
+  setLoadFigureImage(loader?: LoadFigureImageFn): void {
+    this.state.loadFigureImage = loader;
   }
 
-  getEquationMode(): EquationRenderMode {
-    return this.state.equationMode;
-  }
-
-  getNodes(): PlacedNode[] {
-    return Array.from(this.state.nodes.values());
-  }
-
-  getSceneGraph(): SceneGraph {
-    return this.state.scene;
-  }
-
-  getArchivedScenes(): SceneGraph[] {
-    return this.archivedScenes;
-  }
-
-  getBranchTitles(): string[] {
-    return this.branchStack.getTitles();
-  }
+  setEquationMode(mode: EquationRenderMode): void { this.state.equationMode = mode; }
+  getEquationMode(): EquationRenderMode { return this.state.equationMode; }
+  getNodes(): PlacedNode[] { return Array.from(this.state.nodes.values()); }
+  getSceneGraph(): SceneGraph { return this.state.scene; }
+  getArchivedScenes(): SceneGraph[] { return this.archivedScenes; }
+  getBranchTitles(): string[] { return this.branchStack.getTitles(); }
 
   reset(): void {
     this.state.nodes.clear();
@@ -147,46 +153,73 @@ export class SceneLayoutEngine {
       },
     };
 
-    const tableGroups = new Map<
-      string,
-      {
-        elementIds: string[];
-        primaryId: string;
-        minX: number;
-        minY: number;
-        maxX: number;
-        maxY: number;
+    interface GroupedBounds {
+      elementIds: string[];
+      primaryId: string;
+      label: string;
+      minX: number;
+      minY: number;
+      maxX: number;
+      maxY: number;
+    }
+
+    const addToGroup = (
+      map: Map<string, GroupedBounds>,
+      key: string,
+      elId: string,
+      label: string,
+      b: BoundingBox,
+      preferPrimary = false,
+    ) => {
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, {
+          elementIds: [elId],
+          primaryId: elId,
+          label,
+          minX: b.x,
+          minY: b.y,
+          maxX: b.x + b.width,
+          maxY: b.y + b.height,
+        });
+        return;
       }
-    >();
+      existing.elementIds.push(elId);
+      if (preferPrimary) {
+        existing.primaryId = elId;
+      }
+      existing.minX = Math.min(existing.minX, b.x);
+      existing.minY = Math.min(existing.minY, b.y);
+      existing.maxX = Math.max(existing.maxX, b.x + b.width);
+      existing.maxY = Math.max(existing.maxY, b.y + b.height);
+    };
+
+    const tableGroups = new Map<string, GroupedBounds>();
+    const mermaidGroups = new Map<string, GroupedBounds>();
+    const figureGroups = new Map<string, GroupedBounds>();
 
     for (const raw of clonedElements) {
       if (!raw || typeof raw !== "object") continue;
       const el = raw as Record<string, unknown>;
       const cd = el.customData as Record<string, unknown> | undefined;
       if (!cd || typeof cd.semanticId !== "string") continue;
-      if (cd.kind === "connector") continue;
+      if (cd.kind === "connector" || cd.kind === "highlight_frame") continue;
       if ("containerId" in el && el.containerId) continue;
 
       const elId = typeof el.id === "string" ? el.id : cd.semanticId;
       const b = getRawElementBounds(el);
       if (cd.kind === "table_cell" && typeof cd.tableId === "string") {
-        const existing = tableGroups.get(cd.tableId);
-        if (!existing) {
-          tableGroups.set(cd.tableId, {
-            elementIds: [elId],
-            primaryId: elId,
-            minX: b.x,
-            minY: b.y,
-            maxX: b.x + b.width,
-            maxY: b.y + b.height,
-          });
-        } else {
-          existing.elementIds.push(elId);
-          existing.minX = Math.min(existing.minX, b.x);
-          existing.minY = Math.min(existing.minY, b.y);
-          existing.maxX = Math.max(existing.maxX, b.x + b.width);
-          existing.maxY = Math.max(existing.maxY, b.y + b.height);
-        }
+        addToGroup(tableGroups, cd.tableId, elId, cd.tableId, b);
+        continue;
+      }
+      if (cd.kind === "mermaid_part" && typeof cd.diagramId === "string") {
+        const label = typeof cd.label === "string" ? cd.label : cd.diagramId;
+        addToGroup(mermaidGroups, cd.diagramId, elId, label, b);
+        continue;
+      }
+      if (cd.kind === "figure") {
+        const label = typeof cd.label === "string" ? cd.label : cd.semanticId;
+        addToGroup(figureGroups, cd.semanticId, elId, label, b, el.type === "image");
         continue;
       }
 
@@ -203,25 +236,31 @@ export class SceneLayoutEngine {
       advanceZoneCursor(this.state.zoneCursors, zone, b);
     }
 
-    for (const [tableId, g] of tableGroups.entries()) {
-      const bbox: BoundingBox = {
-        x: g.minX,
-        y: g.minY,
-        width: g.maxX - g.minX,
-        height: g.maxY - g.minY,
-      };
-      const zone = inferZoneFromBbox(bbox);
-      this.state.nodes.set(tableId, {
-        semanticId: tableId,
-        label: tableId,
-        kind: "table",
-        zone,
-        bbox,
-        primaryElementId: g.primaryId,
-        elementIds: g.elementIds,
-      });
-      advanceZoneCursor(this.state.zoneCursors, zone, bbox);
-    }
+    const registerGrouped = (groups: Map<string, GroupedBounds>, kind: string) => {
+      for (const [id, g] of groups.entries()) {
+        const bbox: BoundingBox = {
+          x: g.minX,
+          y: g.minY,
+          width: g.maxX - g.minX,
+          height: g.maxY - g.minY,
+        };
+        const zone = inferZoneFromBbox(bbox);
+        this.state.nodes.set(id, {
+          semanticId: id,
+          label: g.label,
+          kind,
+          zone,
+          bbox,
+          primaryElementId: g.primaryId,
+          elementIds: g.elementIds,
+        });
+        advanceZoneCursor(this.state.zoneCursors, zone, bbox);
+      }
+    };
+
+    registerGrouped(tableGroups, "table");
+    registerGrouped(mermaidGroups, "mermaid");
+    registerGrouped(figureGroups, "figure");
   }
 
   async applyBeat(beat: Beat): Promise<SceneApplyResult> {
@@ -290,6 +329,16 @@ export class SceneLayoutEngine {
       case "annotate": {
         const added = applyAnnotate(this.state, action, ctx.warnings);
         if (added) ctx.addedItems.push(...added);
+        return;
+      }
+      case "render_mermaid": {
+        const added = await applyRenderMermaid(this.state, action, ctx.warnings);
+        if (added) ctx.addedItems.push(added);
+        return;
+      }
+      case "show_figure": {
+        const added = await applyShowFigure(this.state, action, ctx.warnings);
+        if (added) ctx.addedItems.push(added);
         return;
       }
       case "replace_simplified": {

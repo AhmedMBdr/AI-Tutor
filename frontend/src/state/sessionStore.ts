@@ -33,7 +33,10 @@ import {
   writePersistedMicMode,
 } from "./session/actions/voice";
 import { createBeatQueue } from "./session/beatQueue";
-import { createBoardSync } from "./session/boardSync";
+import {
+  createBoardSync,
+  createLectureFigureLoader,
+} from "./session/boardSync";
 import { createSessionRuntime, type StoreCtx } from "./session/runtime";
 import { createServerMessageHandler } from "./session/serverMessages";
 import { createTrackItems } from "./session/trackItems";
@@ -137,7 +140,14 @@ export interface SessionStoreState {
 }
 
 export function createSessionStore(deps: SessionStoreDeps = {}) {
-  const engine = deps.engine ?? new WhiteboardLayoutEngine();
+  let getStateRef: (() => SessionStoreState) | null = null;
+  const engine =
+    deps.engine ??
+    new WhiteboardLayoutEngine({
+      loadFigureImage: createLectureFigureLoader(
+        () => getStateRef?.().snapshot?.lecture_figures ?? [],
+      ),
+    });
   const audioPlayer = deps.audioPlayer ?? new TutorAudioPlayer();
   const createWebSocket =
     deps.createWebSocket ??
@@ -155,6 +165,7 @@ export function createSessionStore(deps: SessionStoreDeps = {}) {
   const rt = createSessionRuntime();
 
   return create<SessionStoreState>((set, get) => {
+    getStateRef = get;
     const ctx: StoreCtx = {
       set,
       get,

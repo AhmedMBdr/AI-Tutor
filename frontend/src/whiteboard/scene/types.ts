@@ -55,7 +55,51 @@ export interface SceneAnnotation {
   bbox: BoundingBox;
 }
 
-export type SceneItem = SceneNode | SceneEdge | SceneTable | SceneAnnotation;
+export interface CompiledMermaidPayload {
+  readonly width: number;
+  readonly height: number;
+  readonly opaque: unknown; // Excalidraw skeletons + files, never inspected by layout/
+  readonly fallbackText?: string;
+}
+
+export interface LoadedFigurePayload {
+  readonly fileId: string;
+  readonly mime: string;
+  readonly dataUrl: string;
+  readonly assetUrl: string;
+  readonly naturalWidth: number;
+  readonly naturalHeight: number;
+  readonly created: number;
+}
+
+export interface SceneMermaid {
+  type: "mermaid";
+  id: string;
+  code: string;
+  label: string;
+  zone: ZoneName;
+  bbox: BoundingBox;
+  compiled: CompiledMermaidPayload;
+}
+
+export interface SceneFigure {
+  type: "figure";
+  id: string;
+  figureId: string;
+  label: string;
+  zone: ZoneName;
+  bbox: BoundingBox;
+  image?: LoadedFigurePayload;
+  fallbackText?: string;
+}
+
+export type SceneItem =
+  | SceneNode
+  | SceneEdge
+  | SceneTable
+  | SceneAnnotation
+  | SceneMermaid
+  | SceneFigure;
 
 export interface OpaqueBaseSnapshot {
   elements: readonly unknown[]; // preserves restored .excalidraw / student freehand elements
