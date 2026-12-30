@@ -48,7 +48,7 @@ class OutlineItem(_StrictPrepModel):
     title: str = Field(min_length=1)
     goal: str = Field(min_length=1)
     parts: list[int]
-    prerequisites: list[str]
+    prerequisites: list[str] = Field(default_factory=list)
 
 
 class LessonOutline(_StrictPrepModel):
@@ -59,16 +59,16 @@ class RawObjective(_StrictPrepModel):
     title: str
     why_it_matters: str
     intuition: str
-    prerequisites: list[str]
+    prerequisites: list[str] = Field(default_factory=list)
     concepts_md: str
     worked_example: str
-    code_and_equations: list[str]
+    code_and_equations: list[str] = Field(default_factory=list)
     teaching_steps: list[RawTeachingStep]
-    misconceptions: list[str]
+    misconceptions: list[str] = Field(default_factory=list)
     quiz_prompt: str
-    quiz_rubric: list[str]
-    source_pages: list[int]
-    diagram_refs: list[str]
+    quiz_rubric: list[str] = Field(default_factory=list)
+    source_pages: list[int] = Field(default_factory=list)
+    diagram_refs: list[str] = Field(default_factory=list)
 
 
 def _strip_list(items: list[str]) -> list[str]:

@@ -9,5 +9,6 @@ RULES (MUST)
 4. Titles use plain words, at most 8 words, e.g. "How binary search narrows the range". NEVER start a title with "Locate", "Scope", "Position" or "Understand".
 5. "goal" is one sentence: what the student can do after this objective.
 6. Every part appears in at least one objective's "parts".
+7. "prerequisites" lists 0-3 short prior terms needed first ([] if none).
 
 Return ONLY JSON matching the schema.

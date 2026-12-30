@@ -578,3 +578,50 @@ async def test_build_objectives_runs_pass2_in_parallel_for_remote_and_serial_for
     assert [o.number for o in local_objs] == [1, 2, 3, 4, 5]
     assert len({o.slug for o in local_objs}) == 5
     assert "ALREADY TAUGHT: Process States, Context Switching" in local_llm.objective_prompts[3]
+
+
+@pytest.mark.asyncio
+async def test_build_objectives_defaults_omitted_prerequisites_in_outline_and_pass2() -> None:
+    outline_without_prereqs = {
+        "objectives": [
+            {
+                "title": "Services an operating system provides",
+                "goal": "Explain the core services an OS gives programs and users.",
+                "parts": [1],
+            }
+        ]
+    }
+    raw_without_optional_lists = {
+        "title": "Services an operating system provides",
+        "why_it_matters": "Every program relies on OS services for I/O and safety.",
+        "intuition": "The OS acts as a referee and shared toolkit for all apps.",
+        "concepts_md": "An OS provides UI, program execution, I/O, and protection.",
+        "worked_example": "Opening a file asks the kernel via a system call.",
+        "teaching_steps": [
+            {
+                "goal": "Show user-facing vs system-facing OS services",
+                "draw": "Two columns: user services and system services",
+                "say": "Let's group OS services into user helpers and resource managers.",
+            }
+        ],
+        "quiz_prompt": "Name two OS services that protect shared resources.",
+    }
+    llm = _RecordingLLM(
+        [
+            json.dumps(outline_without_prereqs),
+            json.dumps(raw_without_optional_lists),
+        ],
+        provider_id="openai_compatible",
+    )
+
+    objectives = await build_objectives(
+        "# OS Structures\nOperating systems provide services to users and programs.",
+        lecture_title="W-ch02",
+        llm_provider=llm,
+    )
+
+    assert len(objectives) == 1
+    assert objectives[0].title == "Services an operating system provides"
+    assert objectives[0].prerequisites == []
+    assert objectives[0].code_and_equations == []
+    assert objectives[0].diagram_refs == []
