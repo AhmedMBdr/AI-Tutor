@@ -22,43 +22,119 @@ import type {
 export type AppView = "whiteboard" | "prep" | "tutor";
 
 const POLL_INTERVAL_MS = 1000;
+const VISION_POLL_INTERVAL_MS = 2500;
 
-let pollTimer: ReturnType<typeof setTimeout> | null = null;
-let pollAbort: AbortController | null = null;
-let pollGeneration = 0;
+interface PollSlot {
+  timer: ReturnType<typeof setTimeout> | null;
+  abort: AbortController | null;
+  generation: number;
+}
 
-function clearPollResources(): void {
-  pollGeneration += 1;
-  if (pollTimer !== null) {
-    clearTimeout(pollTimer);
-    pollTimer = null;
+function createPollSlot(): PollSlot {
+  return { timer: null, abort: null, generation: 0 };
+}
+
+function clearPollSlot(slot: PollSlot): void {
+  slot.generation += 1;
+  if (slot.timer !== null) {
+    clearTimeout(slot.timer);
+    slot.timer = null;
   }
-  if (pollAbort !== null) {
-    pollAbort.abort();
-    pollAbort = null;
+  if (slot.abort !== null) {
+    slot.abort.abort();
+    slot.abort = null;
   }
 }
 
+const uploadSlot = createPollSlot();
+const alignSlot = createPollSlot();
+const visionSlot = createPollSlot();
+
+type JobKind = "upload" | "align";
 type SetPrepState = (
   partial: Partial<PrepState> | ((state: PrepState) => Partial<PrepState>),
 ) => void;
 type GetPrepState = () => PrepState;
 
+function isVisionActive(detail: LectureDetail | null): boolean {
+  const status = detail?.index.vision_status;
+  return status === "pending" || status === "running";
+}
+
+function isTerminal(job: PrepJobStatus | null): boolean {
+  return job !== null && (job.stage === "ready" || job.stage === "failed");
+}
+
+function setSlotJob(kind: JobKind, job: PrepJobStatus | null, set: SetPrepState): void {
+  set((state) => {
+    const activeUploadJob = kind === "upload" ? job : state.activeUploadJob;
+    const activeAlignJob = kind === "align" ? job : state.activeAlignJob;
+    return {
+      activeUploadJob,
+      activeAlignJob,
+      activeJob: activeUploadJob ?? activeAlignJob,
+    };
+  });
+}
+
+function scheduleVisionRefresh(slug: string, set: SetPrepState, get: GetPrepState): void {
+  clearPollSlot(visionSlot);
+  const gen = visionSlot.generation;
+
+  const pollVision = async () => {
+    if (gen !== visionSlot.generation) return;
+    if (get().selectedLecture?.index.slug !== slug) return;
+
+    const controller = new AbortController();
+    visionSlot.abort = controller;
+    try {
+      const detail = await fetchLectureDetail(slug, controller.signal);
+      if (controller.signal.aborted || gen !== visionSlot.generation) return;
+      if (get().selectedLecture?.index.slug !== slug) return;
+
+      set((state) => ({
+        selectedLecture: detail,
+        lectures: state.lectures.map((lec) =>
+          lec.slug === slug
+            ? { ...lec, vision_status: detail.index.vision_status, warnings: detail.index.warnings }
+            : lec,
+        ),
+      }));
+
+      if (isVisionActive(detail)) {
+        visionSlot.timer = setTimeout(() => {
+          void pollVision();
+        }, VISION_POLL_INTERVAL_MS);
+      } else {
+        clearPollSlot(visionSlot);
+      }
+    } catch {
+      if (controller.signal.aborted || gen !== visionSlot.generation) return;
+      clearPollSlot(visionSlot);
+    }
+  };
+
+  visionSlot.timer = setTimeout(() => {
+    void pollVision();
+  }, VISION_POLL_INTERVAL_MS);
+}
+
 async function finishReadyJob(
   job: PrepJobStatus,
+  slot: PollSlot,
   gen: number,
   get: GetPrepState,
 ): Promise<void> {
   await get().loadLectures();
-  if (gen !== pollGeneration) {
-    return;
-  }
+  if (gen !== slot.generation) return;
   if (job.lecture_slug) {
     await get().selectLecture(job.lecture_slug);
   }
 }
 
 async function trackJob(
+  kind: JobKind,
+  slot: PollSlot,
   initialJob: PrepJobStatus,
   gen: number,
   set: SetPrepState,
@@ -67,7 +143,7 @@ async function trackJob(
 ): Promise<void> {
   if (initialJob.stage === "ready") {
     onTerminal?.();
-    await finishReadyJob(initialJob, gen, get);
+    await finishReadyJob(initialJob, slot, gen, get);
     return;
   }
   if (initialJob.stage === "failed") {
@@ -77,47 +153,41 @@ async function trackJob(
   }
 
   const pollOnce = async (jobId: string) => {
-    if (gen !== pollGeneration) {
-      return;
-    }
+    if (gen !== slot.generation) return;
     const controller = new AbortController();
-    pollAbort = controller;
+    slot.abort = controller;
     try {
       const job = await fetchPrepJob(jobId, controller.signal);
-      if (controller.signal.aborted || gen !== pollGeneration) {
-        return;
-      }
-      set({ activeJob: job });
+      if (controller.signal.aborted || gen !== slot.generation) return;
+      setSlotJob(kind, job, set);
 
       if (job.stage === "ready") {
-        clearPollResources();
-        const doneGen = pollGeneration;
+        clearPollSlot(slot);
+        const doneGen = slot.generation;
         onTerminal?.();
-        await finishReadyJob(job, doneGen, get);
+        await finishReadyJob(job, slot, doneGen, get);
         return;
       }
       if (job.stage === "failed") {
-        clearPollResources();
+        clearPollSlot(slot);
         onTerminal?.();
         set({ error: job.error ?? "Lecture preparation failed" });
         return;
       }
 
-      pollTimer = setTimeout(() => {
+      slot.timer = setTimeout(() => {
         void pollOnce(jobId);
       }, POLL_INTERVAL_MS);
     } catch (err) {
-      if (controller.signal.aborted || gen !== pollGeneration) {
-        return;
-      }
-      clearPollResources();
+      if (controller.signal.aborted || gen !== slot.generation) return;
+      clearPollSlot(slot);
       onTerminal?.();
       const message = err instanceof Error ? err.message : "Prep polling failed";
       set({ error: message });
     }
   };
 
-  pollTimer = setTimeout(() => {
+  slot.timer = setTimeout(() => {
     void pollOnce(initialJob.job_id);
   }, POLL_INTERVAL_MS);
 }
@@ -127,6 +197,8 @@ interface PrepState {
   lectures: LectureSummary[];
   selectedLecture: LectureDetail | null;
   activeJob: PrepJobStatus | null;
+  activeUploadJob: PrepJobStatus | null;
+  activeAlignJob: PrepJobStatus | null;
   activeLesson: ActiveLesson | null;
   loadingLectures: boolean;
   uploading: boolean;
@@ -164,6 +236,8 @@ export const usePrepStore = create<PrepState>((set, get) => ({
   lectures: [],
   selectedLecture: null,
   activeJob: null,
+  activeUploadJob: null,
+  activeAlignJob: null,
   activeLesson: null,
   loadingLectures: false,
   uploading: false,
@@ -173,17 +247,20 @@ export const usePrepStore = create<PrepState>((set, get) => ({
   setActiveView: (view) => set({ activeView: view }),
 
   stopPolling: () => {
-    clearPollResources();
-    set((state) => ({
-      uploading: false,
-      aligningExam: false,
-      activeJob:
-        state.activeJob &&
-        state.activeJob.stage !== "ready" &&
-        state.activeJob.stage !== "failed"
-          ? null
-          : state.activeJob,
-    }));
+    clearPollSlot(uploadSlot);
+    clearPollSlot(alignSlot);
+    clearPollSlot(visionSlot);
+    set((state) => {
+      const nextUpload = isTerminal(state.activeUploadJob) ? state.activeUploadJob : null;
+      const nextAlign = isTerminal(state.activeAlignJob) ? state.activeAlignJob : null;
+      return {
+        uploading: false,
+        aligningExam: false,
+        activeUploadJob: nextUpload,
+        activeAlignJob: nextAlign,
+        activeJob: nextUpload ?? nextAlign,
+      };
+    });
   },
 
   loadLectures: async () => {
@@ -198,9 +275,13 @@ export const usePrepStore = create<PrepState>((set, get) => ({
   },
 
   selectLecture: async (slug) => {
+    clearPollSlot(visionSlot);
     try {
       const detail = await fetchLectureDetail(slug);
       set({ selectedLecture: detail, error: null });
+      if (isVisionActive(detail)) {
+        scheduleVisionRefresh(slug, set, get);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to load lecture";
       set({ error: message });
@@ -208,20 +289,21 @@ export const usePrepStore = create<PrepState>((set, get) => ({
   },
 
   startUpload: async (file, opts) => {
-    clearPollResources();
-    const gen = pollGeneration;
-    set({ uploading: true, aligningExam: false, error: null });
+    clearPollSlot(uploadSlot);
+    const gen = uploadSlot.generation;
+    set({ uploading: true, error: null });
 
     try {
       const initialJob = await uploadLecture(file, opts);
-      if (gen !== pollGeneration) {
+      if (gen !== uploadSlot.generation) {
         set({ uploading: false });
         return;
       }
-      set({ activeJob: initialJob, uploading: false });
-      await trackJob(initialJob, gen, set, get);
+      setSlotJob("upload", initialJob, set);
+      set({ uploading: false });
+      await trackJob("upload", uploadSlot, initialJob, gen, set, get);
     } catch (err) {
-      if (gen !== pollGeneration) {
+      if (gen !== uploadSlot.generation) {
         set({ uploading: false });
         return;
       }
@@ -232,26 +314,26 @@ export const usePrepStore = create<PrepState>((set, get) => ({
 
   alignSelectedLectureWithExam: async (examSlug, mode) => {
     const slug = get().selectedLecture?.index.slug;
-    if (!slug) {
-      return;
-    }
-    clearPollResources();
-    const gen = pollGeneration;
-    set({ aligningExam: true, uploading: false, error: null });
+    if (!slug) return;
+    clearPollSlot(alignSlot);
+    const gen = alignSlot.generation;
+    set({ aligningExam: true, error: null });
 
     try {
       const initialJob = await alignLectureWithExam(slug, {
         exam_slug: examSlug,
         mode,
       });
-      if (gen !== pollGeneration) {
+      if (gen !== alignSlot.generation) {
         set({ aligningExam: false });
         return;
       }
-      set({ activeJob: initialJob });
-      await trackJob(initialJob, gen, set, get, () => set({ aligningExam: false }));
+      setSlotJob("align", initialJob, set);
+      await trackJob("align", alignSlot, initialJob, gen, set, get, () =>
+        set({ aligningExam: false }),
+      );
     } catch (err) {
-      if (gen !== pollGeneration) {
+      if (gen !== alignSlot.generation) {
         set({ aligningExam: false });
         return;
       }

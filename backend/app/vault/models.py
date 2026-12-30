@@ -4,6 +4,8 @@ from pydantic import BaseModel, Field
 
 from app.vault.exam_models import AlignmentMode
 
+VisionStatus = Literal["pending", "running", "done", "skipped", "failed"]
+
 
 class DiagramDescription(BaseModel):
     diagram_id: str
@@ -82,6 +84,7 @@ class LectureIndex(BaseModel):
     ocr_mode: str = "standard"
     ocr_engine_used: str = ""
     diagram_count: int = 0
+    vision_status: VisionStatus = "done"
     warnings: list[str] = Field(default_factory=list)
     objectives: list[ObjectiveSummary] = Field(default_factory=list)
     exam_slug: str | None = None
@@ -96,6 +99,7 @@ class LectureSummary(BaseModel):
     source_filename: str
     objective_count: int
     diagram_count: int
+    vision_status: VisionStatus = "done"
     updated_at: str
     warnings: list[str] = Field(default_factory=list)
     exam_slug: str | None = None

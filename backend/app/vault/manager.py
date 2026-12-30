@@ -341,6 +341,7 @@ class VaultManager:
                     source_filename=index.source_filename,
                     objective_count=len(index.objectives),
                     diagram_count=index.diagram_count,
+                    vision_status=index.vision_status,
                     updated_at=index.updated_at,
                     warnings=index.warnings,
                     exam_slug=index.exam_slug,

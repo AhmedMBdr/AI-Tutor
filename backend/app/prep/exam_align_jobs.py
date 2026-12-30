@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import logging
 
 from app.models.settings import AppSettings
+from app.prep.background_vision import get_lecture_lock
 from app.prep.exam_aligner import (
     ExamAlignmentPlan,
     align_exam_to_lecture,
@@ -123,26 +124,28 @@ async def run_lecture_exam_align_job(
     detail = vm.read_lecture_detail(lecture_slug)
 
     if not exam_slug or mode == "ignore":
-        exam_store.delete_lecture_exam_alignment(lecture_slug)
-        cleared: list[ObjectiveChunk] = []
-        for obj in detail.objectives:
-            if obj.exam_focus:
-                stripped = obj.model_copy(update={"exam_focus": []})
-                tokens = estimate_tokens(render_objective_text_for_budget(stripped))
-                cleared.append(stripped.model_copy(update={"token_count": tokens}))
-            else:
-                cleared.append(obj.model_copy())
-        updated_index = detail.index.model_copy(
-            update={
-                "exam_slug": None,
-                "exam_title": "",
-                "exam_alignment_mode": "none",
-                "matched_exam_question_count": 0,
-                "updated_at": _utc_now_iso(),
-                "objectives": build_objective_summaries(cleared, detail.index.objectives),
-            }
-        )
-        vm.write_lecture(updated_index, cleared, diagrams=None)
+        async with get_lecture_lock(lecture_slug):
+            latest = vm.read_lecture_detail(lecture_slug)
+            exam_store.delete_lecture_exam_alignment(lecture_slug)
+            cleared: list[ObjectiveChunk] = []
+            for obj in latest.objectives:
+                if obj.exam_focus:
+                    stripped = obj.model_copy(update={"exam_focus": []})
+                    tokens = estimate_tokens(render_objective_text_for_budget(stripped))
+                    cleared.append(stripped.model_copy(update={"token_count": tokens}))
+                else:
+                    cleared.append(obj.model_copy())
+            updated_index = latest.index.model_copy(
+                update={
+                    "exam_slug": None,
+                    "exam_title": "",
+                    "exam_alignment_mode": "none",
+                    "matched_exam_question_count": 0,
+                    "updated_at": _utc_now_iso(),
+                    "objectives": build_objective_summaries(cleared, latest.index.objectives),
+                }
+            )
+            vm.write_lecture(updated_index, cleared, diagrams=None)
         return updated_index, []
 
     exam = exam_store.read_exam(exam_slug)
@@ -169,20 +172,22 @@ async def run_lecture_exam_align_job(
     alignment = await build_lecture_exam_alignment(
         exam, plan, detail.objectives, llm_provider=llm_provider, reasoning_mode=prep_reasoning
     )
-    patched = patch_objectives_exam_focus(detail.objectives, plan, alignment)
     timer.stop("align_ms")
     log_prep_timings(logger, f"exam-align:{lecture_slug}", timer.as_dict())
 
-    updated_index = detail.index.model_copy(
-        update={
-            "exam_slug": alignment.exam_slug,
-            "exam_title": alignment.exam_title,
-            "exam_alignment_mode": alignment.alignment_mode,
-            "matched_exam_question_count": len(alignment.matched_question_ids),
-            "updated_at": _utc_now_iso(),
-            "objectives": build_objective_summaries(patched, detail.index.objectives),
-        }
-    )
-    exam_store.write_lecture_exam_alignment(lecture_slug, alignment)
-    vm.write_lecture(updated_index, patched, diagrams=None)
+    async with get_lecture_lock(lecture_slug):
+        latest = vm.read_lecture_detail(lecture_slug)
+        patched = patch_objectives_exam_focus(latest.objectives, plan, alignment)
+        updated_index = latest.index.model_copy(
+            update={
+                "exam_slug": alignment.exam_slug,
+                "exam_title": alignment.exam_title,
+                "exam_alignment_mode": alignment.alignment_mode,
+                "matched_exam_question_count": len(alignment.matched_question_ids),
+                "updated_at": _utc_now_iso(),
+                "objectives": build_objective_summaries(patched, latest.index.objectives),
+            }
+        )
+        exam_store.write_lecture_exam_alignment(lecture_slug, alignment)
+        vm.write_lecture(updated_index, patched, diagrams=None)
     return updated_index, list(plan.warnings)

@@ -1,0 +1,211 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LectureDetail, LectureSummary, PrepJobStatus } from "../types/prep";
+import { usePrepStore } from "./prepStore";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+const baseLectureSummary: LectureSummary = {
+  slug: "virtual-memory",
+  title: "Virtual Memory",
+  source_filename: "vm.pdf",
+  objective_count: 1,
+  diagram_count: 1,
+  updated_at: "2026-12-30T10:00:00Z",
+  warnings: [],
+  vision_status: "running",
+};
+
+const baseLectureDetail: LectureDetail = {
+  index: {
+    slug: "virtual-memory",
+    title: "Virtual Memory",
+    source_filename: "vm.pdf",
+    source_hash: "abc",
+    created_at: "2026-12-30T10:00:00Z",
+    updated_at: "2026-12-30T10:00:00Z",
+    ocr_mode: "standard",
+    ocr_engine_used: "pymupdf_fast",
+    diagram_count: 1,
+    vision_status: "running",
+    warnings: [],
+    objectives: [
+      {
+        number: 1,
+        slug: "paging",
+        filename: "obj-01-paging.md",
+        title: "Paging",
+        token_count: 120,
+        source_pages: [1],
+      },
+    ],
+  },
+  objectives: [
+    {
+      number: 1,
+      slug: "paging",
+      title: "Paging",
+      source_pages: [1],
+      concepts_md: "Virtual addresses map to frames.",
+      code_and_equations: [],
+      diagram_refs: ["fig-001"],
+      visual_sequence: ["Draw VA split"],
+      quiz_prompt: "Explain VPN.",
+      quiz_rubric: ["VPN maps to frame"],
+      token_count: 120,
+    },
+  ],
+  diagrams: [
+    {
+      diagram_id: "fig-001",
+      filename: "fig-001.png",
+      page_number: 1,
+      caption: "Page table",
+      status: "vision_skipped",
+      summary: "",
+      components: [],
+      relationships: [],
+      labels: [],
+      skip_reason: "pending_background_vision",
+    },
+  ],
+};
+
+describe("prepStore", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    usePrepStore.getState().stopPolling();
+    usePrepStore.setState({
+      activeView: "prep",
+      lectures: [baseLectureSummary],
+      selectedLecture: baseLectureDetail,
+      activeJob: null,
+      activeUploadJob: null,
+      activeAlignJob: null,
+      activeLesson: null,
+      loadingLectures: false,
+      uploading: false,
+      aligningExam: false,
+      error: null,
+    });
+  });
+
+  afterEach(() => {
+    usePrepStore.getState().stopPolling();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("test_upload_and_align_jobs_poll_independently_and_show_background_vision_badge", async () => {
+    vi.useFakeTimers();
+
+    let uploadPolls = 0;
+    let alignPolls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/prep/upload" && method === "POST") {
+        const job: PrepJobStatus = {
+          job_id: "upload-1",
+          stage: "extracting",
+          progress: 0.2,
+          source_filename: "lec2.pdf",
+          lecture_slug: null,
+          warnings: [],
+          error: null,
+          ocr_engine_used: "",
+          peak_rss_mb: null,
+          vision_status: "pending",
+        };
+        return Promise.resolve(jsonResponse(job, 202));
+      }
+      if (url === "/api/lectures/virtual-memory/align-exam" && method === "POST") {
+        const job: PrepJobStatus = {
+          job_id: "align-1",
+          stage: "aligning_exam",
+          progress: 0.3,
+          source_filename: "vm.pdf",
+          lecture_slug: "virtual-memory",
+          warnings: [],
+          error: null,
+          ocr_engine_used: "",
+          peak_rss_mb: null,
+          vision_status: "done",
+        };
+        return Promise.resolve(jsonResponse(job, 202));
+      }
+      if (url === "/api/prep/jobs/upload-1" && method === "GET") {
+        uploadPolls += 1;
+        return Promise.resolve(
+          jsonResponse({
+            job_id: "upload-1",
+            stage: "building_objectives",
+            progress: 0.7,
+            source_filename: "lec2.pdf",
+            lecture_slug: null,
+            warnings: [],
+            error: null,
+            ocr_engine_used: "pymupdf_fast",
+            peak_rss_mb: 120,
+            vision_status: "pending",
+          } satisfies PrepJobStatus),
+        );
+      }
+      if (url === "/api/prep/jobs/align-1" && method === "GET") {
+        alignPolls += 1;
+        return Promise.resolve(
+          jsonResponse({
+            job_id: "align-1",
+            stage: "ready",
+            progress: 1.0,
+            source_filename: "vm.pdf",
+            lecture_slug: "virtual-memory",
+            warnings: [],
+            error: null,
+            ocr_engine_used: "",
+            peak_rss_mb: null,
+            vision_status: "done",
+          } satisfies PrepJobStatus),
+        );
+      }
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([baseLectureSummary]));
+      }
+      if (url === "/api/lectures/virtual-memory" && method === "GET") {
+        return Promise.resolve(jsonResponse(baseLectureDetail));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    const pdf = new File(["%PDF-1.4"], "lec2.pdf", { type: "application/pdf" });
+    await usePrepStore.getState().startUpload(pdf, {
+      ocrMode: "force_ocr",
+      visionMode: "auto",
+    });
+
+    // Starting exam alignment while upload is polling must NOT cancel the upload poll!
+    await usePrepStore.getState().alignSelectedLectureWithExam("midterm-1", "auto");
+
+    expect(usePrepStore.getState().activeUploadJob?.job_id).toBe("upload-1");
+    expect(usePrepStore.getState().activeAlignJob?.job_id).toBe("align-1");
+
+    await vi.advanceTimersByTimeAsync(1100);
+
+    expect(uploadPolls).toBeGreaterThanOrEqual(1);
+    expect(alignPolls).toBe(1);
+    expect(usePrepStore.getState().activeUploadJob?.stage).toBe("building_objectives");
+    expect(usePrepStore.getState().activeAlignJob?.stage).toBe("ready");
+    expect(usePrepStore.getState().aligningExam).toBe(false);
+
+    // stopPolling() stops active timers without wiping selectedLecture's background vision_status.
+    usePrepStore.getState().stopPolling();
+    expect(usePrepStore.getState().selectedLecture?.index.vision_status).toBe("running");
+    expect(usePrepStore.getState().activeUploadJob).toBeNull();
+  });
+});

@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.vault.models import VisionStatus
+
 OcrModeChoice = Literal["standard", "scanned_arabic", "force_ocr"]
 ExamModeChoice = Literal["auto", "style_only"]
 ExamAlignMode = Literal["auto", "style_only", "ignore"]
@@ -51,6 +53,7 @@ class PrepJobStatus(BaseModel):
     error: str | None = None
     ocr_engine_used: str = ""
     peak_rss_mb: float | None = None
+    vision_status: VisionStatus = "pending"
     stage_timings_ms: dict[str, float] = Field(default_factory=dict)
 
 

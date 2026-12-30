@@ -156,6 +156,8 @@ describe("PrepView", () => {
       lectures: [],
       selectedLecture: null,
       activeJob: null,
+      activeUploadJob: null,
+      activeAlignJob: null,
       activeLesson: null,
       loadingLectures: false,
       uploading: false,
@@ -1009,5 +1011,35 @@ describe("PrepView", () => {
     });
     expect(screen.getByRole("button", { name: /^align exam$/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^prepare lecture$/i })).toBeInTheDocument();
+  });
+
+  it("renders non-blocking background vision badge when selected lecture vision_status is running", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([{ ...sampleLectureSummary, vision_status: "running" }]));
+      }
+      if (url === "/api/exams" && method === "GET") {
+        return Promise.resolve(jsonResponse([]));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    usePrepStore.setState({
+      lectures: [{ ...sampleLectureSummary, vision_status: "running" }],
+      selectedLecture: {
+        ...sampleLectureDetail,
+        index: { ...sampleLectureDetail.index, vision_status: "running" },
+      },
+    });
+
+    render(<PrepView />);
+    await waitFor(() => {
+      expect(usePrepStore.getState().loadingLectures).toBe(false);
+    });
+
+    expect(screen.getByText(/enriching diagrams in background/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /start lesson \(english\)/i })).toBeEnabled();
   });
 });

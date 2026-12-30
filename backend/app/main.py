@@ -24,9 +24,13 @@ async def lifespan(app: FastAPI):
     app.state.settings_store = store
     app.state.llama_manager = LlamaProcessManager()
     app.state.provider_registry = ProviderRegistry(settings)
-    app.state.prep_job_manager = PrepJobManager(store, app.state.provider_registry)
-    app.state.exam_job_manager = ExamJobManager(store, app.state.provider_registry)
     app.state.session_registry = SessionRegistry(store)
+    app.state.prep_job_manager = PrepJobManager(
+        store,
+        app.state.provider_registry,
+        session_registry=app.state.session_registry,
+    )
+    app.state.exam_job_manager = ExamJobManager(store, app.state.provider_registry)
     app.state.health_http_client = httpx.AsyncClient(timeout=3.0)
     try:
         yield

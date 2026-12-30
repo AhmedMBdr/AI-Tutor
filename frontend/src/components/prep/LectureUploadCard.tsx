@@ -1,19 +1,12 @@
 import { useRef, useState } from "react";
-import { CheckCircle2, FileUp, Loader2 } from "lucide-react";
+import { FileUp } from "lucide-react";
 import { useExamStore } from "../../state/examStore";
 import { usePrepStore } from "../../state/prepStore";
 import type { ExamModeChoice } from "../../types/exam";
-import type { OcrModeChoice, PrepStage, VisionModeChoice } from "../../types/prep";
+import type { OcrModeChoice, VisionModeChoice } from "../../types/prep";
+import { PrepProgressSteps } from "./PrepProgressSteps";
 
 const ACCEPTED_FILES = ".pdf,.pptx,.docx,.md,.markdown,.png,.jpg,.jpeg,.webp";
-
-const PROGRESS_STEPS: Array<{ stage: PrepStage; label: string }> = [
-  { stage: "extracting", label: "Extracting" },
-  { stage: "describing_diagrams", label: "Describing Diagrams" },
-  { stage: "aligning_exam", label: "Aligning Exam" },
-  { stage: "building_objectives", label: "Building Objectives" },
-  { stage: "ready", label: "Ready" },
-];
 
 const selectStyle: React.CSSProperties = {
   height: "30px",
@@ -24,11 +17,6 @@ const selectStyle: React.CSSProperties = {
   color: "var(--text-primary)",
   fontSize: "12px",
 };
-
-function stageIndex(stage: PrepStage): number {
-  const idx = PROGRESS_STEPS.findIndex((s) => s.stage === stage);
-  return idx === -1 ? 0 : idx;
-}
 
 function toggleButtonStyle(active: boolean): React.CSSProperties {
   return {
@@ -49,7 +37,7 @@ export interface LectureUploadCardProps {
 }
 
 export function LectureUploadCard({ vaultValid }: LectureUploadCardProps) {
-  const activeJob = usePrepStore((s) => s.activeJob);
+  const activeUploadJob = usePrepStore((s) => s.activeUploadJob);
   const selectedLecture = usePrepStore((s) => s.selectedLecture);
   const uploading = usePrepStore((s) => s.uploading);
   const error = usePrepStore((s) => s.error);
@@ -60,19 +48,20 @@ export function LectureUploadCard({ vaultValid }: LectureUploadCardProps) {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [ocrMode, setOcrMode] = useState<OcrModeChoice>("standard");
-  const [visionMode, setVisionMode] = useState<VisionModeChoice>("local_llama_vision");
+  const [visionMode, setVisionMode] = useState<VisionModeChoice>("auto");
   const [examSlug, setExamSlug] = useState<string>("");
   const [examMode, setExamMode] = useState<ExamModeChoice>("auto");
 
   const jobRunning =
     uploading ||
-    (activeJob !== null && activeJob.stage !== "ready" && activeJob.stage !== "failed");
+    (activeUploadJob !== null &&
+      activeUploadJob.stage !== "ready" &&
+      activeUploadJob.stage !== "failed");
   const canPrepare = Boolean(selectedFile) && vaultValid && !jobRunning;
 
   const warnings = Array.from(
-    new Set([...(activeJob?.warnings ?? []), ...(selectedLecture?.index.warnings ?? [])]),
+    new Set([...(activeUploadJob?.warnings ?? []), ...(selectedLecture?.index.warnings ?? [])]),
   );
-  const activeStageIdx = activeJob ? stageIndex(activeJob.stage) : -1;
 
   const activeExamSlug = exams.some((e) => e.slug === examSlug) ? examSlug : "";
 
@@ -130,10 +119,13 @@ export function LectureUploadCard({ vaultValid }: LectureUploadCardProps) {
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", alignItems: "center", justifyContent: "space-between" }}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", alignItems: "center" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
             <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>OCR:</span>
             <button type="button" onClick={() => setOcrMode("standard")} style={toggleButtonStyle(ocrMode === "standard")}>
               Standard
+            </button>
+            <button type="button" onClick={() => setOcrMode("force_ocr")} style={toggleButtonStyle(ocrMode === "force_ocr")}>
+              Force OCR
             </button>
             <button type="button" onClick={() => setOcrMode("scanned_arabic")} style={toggleButtonStyle(ocrMode === "scanned_arabic")}>
               Scanned / Arabic
@@ -142,11 +134,11 @@ export function LectureUploadCard({ vaultValid }: LectureUploadCardProps) {
 
           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
             <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>Vision:</span>
+            <button type="button" onClick={() => setVisionMode("auto")} style={toggleButtonStyle(visionMode === "auto")}>
+              Auto (Settings)
+            </button>
             <button type="button" onClick={() => setVisionMode("local_llama_vision")} style={toggleButtonStyle(visionMode === "local_llama_vision")}>
               Offline Local (mmproj)
-            </button>
-            <button type="button" onClick={() => setVisionMode("auto")} style={toggleButtonStyle(visionMode === "auto")}>
-              $0 Vision API
             </button>
             <button type="button" onClick={() => setVisionMode("skip")} style={toggleButtonStyle(visionMode === "skip")}>
               Skip Vision
@@ -187,34 +179,11 @@ export function LectureUploadCard({ vaultValid }: LectureUploadCardProps) {
         </button>
       </div>
 
-      {activeJob && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "8px", paddingTop: "4px" }}>
-          {PROGRESS_STEPS.map((step, idx) => {
-            const isDone = activeJob.stage === "ready" || (activeJob.stage !== "failed" && idx < activeStageIdx);
-            const isCurrent = activeJob.stage !== "failed" && activeJob.stage !== "ready" && idx === activeStageIdx;
-            return (
-              <div
-                key={step.stage}
-                data-stage={step.stage}
-                data-state={isDone ? "done" : isCurrent ? "active" : "pending"}
-                style={{
-                  display: "flex", alignItems: "center", gap: "6px", padding: "8px 10px",
-                  borderRadius: "6px", backgroundColor: "var(--bg-app)", fontSize: "12px",
-                  border: `1px solid ${isCurrent ? "var(--accent-main)" : isDone ? "var(--state-listening)" : "var(--border-subtle)"}`,
-                  color: isDone || isCurrent ? "var(--text-primary)" : "var(--text-secondary)",
-                }}
-              >
-                {isDone ? <CheckCircle2 size={14} color="var(--state-listening)" /> : isCurrent ? <Loader2 size={14} color="var(--accent-main)" /> : null}
-                <span>{step.label}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {activeUploadJob && <PrepProgressSteps job={activeUploadJob} />}
 
-      {(error || activeJob?.stage === "failed") && (
+      {(error || activeUploadJob?.stage === "failed") && (
         <div role="alert" style={{ padding: "10px 12px", borderRadius: "6px", border: "1px solid var(--state-warn)", backgroundColor: "rgba(239, 68, 68, 0.12)", color: "var(--state-warn)", fontSize: "12.5px" }}>
-          {error ?? activeJob?.error ?? "Lecture preparation failed."}
+          {error ?? activeUploadJob?.error ?? "Lecture preparation failed."}
         </div>
       )}
 
