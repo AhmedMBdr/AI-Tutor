@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { ArrowLeft } from "lucide-react";
 import { usePrepStore } from "../../state/prepStore";
+import { useReflectionStore } from "../../state/reflectionStore";
 import { useSessionStore } from "../../state/sessionStore";
 import type { SessionLanguage } from "../../types/session";
 import type { EquationRenderMode } from "../../types/system";
@@ -220,7 +221,13 @@ export function TutorHeaderBar({
         <button
           type="button"
           disabled={endDisabled}
-          onClick={() => void endSession().catch(() => {})}
+          onClick={() =>
+            void endSession()
+              .then((info) => {
+                if (info) void useReflectionStore.getState().startReflection(info);
+              })
+              .catch(() => {})
+          }
           style={{
             ...HEADER_BTN_STYLE,
             color: endDisabled ? "var(--text-secondary)" : "var(--text-primary)",

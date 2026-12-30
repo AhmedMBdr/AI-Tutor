@@ -24,7 +24,12 @@ import type { BoardAdapter } from "../whiteboard/boardAdapter";
 import { WhiteboardLayoutEngine } from "../whiteboard/layoutEngine";
 import type { PointedElement } from "../whiteboard/pointerTracker";
 import { createLessonActions } from "./session/actions/lesson";
-import { createLifecycleActions } from "./session/actions/lifecycle";
+import {
+  createLifecycleActions,
+  type EndedSessionInfo,
+} from "./session/actions/lifecycle";
+
+export type { EndedSessionInfo };
 import { createPlaybackActions } from "./session/actions/playback";
 import { createQuizActions } from "./session/actions/quiz";
 import {
@@ -122,7 +127,7 @@ export interface SessionStoreState {
   toggleMute: () => void;
   replayLastBeat: () => Promise<void>;
   switchLanguageAndResume: (targetLang?: SessionLanguage) => Promise<void>;
-  endSession: () => Promise<void>;
+  endSession: () => Promise<EndedSessionInfo | null>;
   leaveSession: () => void;
   saveCurrentBoard: (filename: string) => Promise<void>;
   startQuiz: (formatOverride?: "whiteboard_draw") => void;

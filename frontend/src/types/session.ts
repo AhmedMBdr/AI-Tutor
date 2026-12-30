@@ -79,6 +79,7 @@ export interface SessionHandoffMeta {
   compressed_summary: string;
   token_count: number;
   created_at: string;
+  prior_session_ids?: string[];
 }
 
 export interface FigureRef {
@@ -114,6 +115,7 @@ export interface SessionStateSnapshot {
   restored_board_scene: Record<string, unknown> | null;
   objectives: ObjectiveSummary[];
   lecture_figures?: FigureRef[];
+  prior_session_ids?: string[];
 }
 
 export type LessonTrackItemKind =

@@ -4,6 +4,14 @@ import type { BoardSync } from "../boardSync";
 import { WS_OPEN, type StoreCtx } from "../runtime";
 import type { WsClient } from "../wsClient";
 
+export interface EndedSessionInfo {
+  sessionId: string;
+  lectureSlug: string;
+  handoffFilename: string | null;
+  language: SessionLanguage;
+  priorSessionIds: string[];
+}
+
 export type LifecycleActionDeps = Pick<BeatQueue, "cancelLocalTurn"> &
   Pick<WsClient, "sendWs" | "closeActiveSocket"> &
   Pick<
@@ -162,7 +170,13 @@ export function createLifecycleActions(
       });
     },
 
-    endSession: async () => {
+    endSession: async (): Promise<EndedSessionInfo | null> => {
+      const before = get();
+      const sessionId = before.sessionId ?? before.snapshot?.session_id ?? null;
+      const lectureSlug = before.snapshot?.lecture_slug ?? null;
+      const language: SessionLanguage = before.snapshot?.language ?? "en";
+      const snapshotPriorIds = [...(before.snapshot?.prior_session_ids ?? [])];
+
       cancelLocalTurn(true);
       const boardScene =
         rt.savedLessonBoardBeforeQuiz ?? serializeCurrentBoard();
@@ -182,6 +196,15 @@ export function createLifecycleActions(
           });
         });
       }
+      const handoffFilename =
+        get().lastHandoff?.handoff_filename ??
+        get().snapshot?.last_handoff_filename ??
+        null;
+      const priorSessionIds =
+        snapshotPriorIds.length > 0
+          ? snapshotPriorIds
+          : [...(get().lastHandoff?.prior_session_ids ?? [])];
+
       closeActiveSocket();
       set({
         wsConnected: false,
@@ -190,6 +213,17 @@ export function createLifecycleActions(
         quiz: null,
         status: "idle",
       });
+
+      if (!sessionId || !lectureSlug) {
+        return null;
+      }
+      return {
+        sessionId,
+        lectureSlug,
+        handoffFilename,
+        language,
+        priorSessionIds,
+      };
     },
 
     leaveSession: () => {
