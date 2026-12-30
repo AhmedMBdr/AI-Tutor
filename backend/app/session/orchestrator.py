@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
 import time
 from typing import Any, Literal
 import uuid
@@ -34,6 +35,7 @@ from app.session.prompts import (
 )
 from app.session.quiz_manager import QuizManager
 from app.vault.manager import (
+    VaultError,
     VaultManager,
     VaultNotFoundError,
     dump_frontmatter,
@@ -41,6 +43,8 @@ from app.vault.manager import (
     slugify,
 )
 from app.vault.models import DiagramDescription, LectureDetail, ObjectiveChunk
+
+logger = logging.getLogger(__name__)
 
 
 def _utc_now_iso() -> str:
@@ -587,6 +591,9 @@ class SessionRegistry:
             try:
                 restored_scene = vault.read_board(meta.board_filename)
             except VaultNotFoundError:
+                restored_scene = None
+            except (VaultError, ValueError, OSError) as exc:
+                logger.warning("Could not restore board %s: %s", meta.board_filename, exc)
                 restored_scene = None
 
         orchestrator = SessionOrchestrator(

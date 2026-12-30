@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 import shutil
+
+from pydantic import ValidationError
 
 from app.vault.exam_models import (
     ExamDocument,
@@ -9,13 +12,16 @@ from app.vault.exam_models import (
     LectureExamAlignment,
 )
 from app.vault.manager import (
+    VaultError,
     VaultManager,
     VaultNotFoundError,
     VaultPathEscapeError,
     dump_frontmatter,
-    parse_frontmatter,
     slugify,
 )
+from app.vault.parser_utils import load_json_safe, parse_frontmatter_tolerant
+
+logger = logging.getLogger(__name__)
 
 _EXAM_FILE = "exam.json"
 _INDEX_FILE = "index.md"
@@ -89,11 +95,14 @@ class ExamVaultStore:
             try:
                 index_path = self._vault._safe_path("exams", entry.name, _INDEX_FILE)
                 if index_path.is_file():
-                    data, _ = parse_frontmatter(index_path.read_text(encoding="utf-8"))
+                    data, _ = parse_frontmatter_tolerant(index_path.read_text(encoding="utf-8"))
                     indices.append(ExamIndex.model_validate(data))
                 else:
                     indices.append(self.read_exam(entry.name).index)
             except (VaultPathEscapeError, VaultNotFoundError):
+                continue
+            except (VaultError, ValidationError, ValueError, OSError) as exc:
+                logger.warning("Skipping corrupt exam %s: %s", entry.name, exc)
                 continue
         return indices
 
@@ -119,9 +128,14 @@ class ExamVaultStore:
 
     def read_lecture_exam_alignment(self, lecture_slug: str) -> LectureExamAlignment | None:
         path = self._vault._safe_path("lectures", lecture_slug, _ALIGNMENT_FILE)
-        if not path.is_file():
+        data = load_json_safe(path)
+        if data is None:
             return None
-        return LectureExamAlignment.model_validate_json(path.read_text(encoding="utf-8"))
+        try:
+            return LectureExamAlignment.model_validate(data)
+        except ValidationError as exc:
+            logger.warning("Ignoring corrupt exam alignment %s: %s", path, exc)
+            return None
 
     def delete_lecture_exam_alignment(self, lecture_slug: str) -> bool:
         path = self._vault._safe_path("lectures", lecture_slug, _ALIGNMENT_FILE)
