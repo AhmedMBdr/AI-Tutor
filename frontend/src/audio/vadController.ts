@@ -1,14 +1,8 @@
 import type { RealTimeVADOptions } from "@ricky0123/vad-web";
+import { buildAudioConstraints, loadAudioSettings, resolveVadTuning, type AudioVadSettings } from "./audioSettings";
 import { TARGET_SAMPLE_RATE, encodePcmToWavBase64 } from "./wavEncoder";
 
-export const ECHO_CANCELLED_AUDIO_CONSTRAINTS: MediaStreamConstraints = {
-  audio: {
-    channelCount: 1,
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: true,
-  },
-};
+export const ECHO_CANCELLED_AUDIO_CONSTRAINTS: MediaStreamConstraints = buildAudioConstraints();
 
 export const DEFAULT_VAD_TUNING = {
   model: "v5" as const,
@@ -82,6 +76,7 @@ export interface VadControllerDeps {
   createMicVad?: (options: Partial<RealTimeVADOptions>) => Promise<MicVadLike>;
   getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
   createPcmCapture?: (getStream: () => Promise<MediaStream>) => PcmCaptureHandle;
+  audioSettings?: AudioVadSettings;
 }
 
 function defaultGetUserMedia(
@@ -277,6 +272,7 @@ export class VadController implements VadControllerLike {
   private readonly createPcmCapture: (
     getStream: () => Promise<MediaStream>,
   ) => PcmCaptureHandle;
+  private readonly audioSettings: AudioVadSettings;
 
   private activeStream: MediaStream | null = null;
   private pendingStreamPromise: Promise<MediaStream> | null = null;
@@ -299,6 +295,7 @@ export class VadController implements VadControllerLike {
     this.createMicVad = deps.createMicVad ?? defaultCreateMicVad;
     this.getUserMedia = deps.getUserMedia ?? defaultGetUserMedia;
     this.createPcmCapture = deps.createPcmCapture ?? defaultCreatePcmCapture;
+    this.audioSettings = deps.audioSettings ?? loadAudioSettings();
   }
 
   private async ensureStream(): Promise<MediaStream> {
@@ -312,7 +309,7 @@ export class VadController implements VadControllerLike {
       return this.pendingStreamPromise;
     }
 
-    const req = this.getUserMedia(ECHO_CANCELLED_AUDIO_CONSTRAINTS)
+    const req = this.getUserMedia(buildAudioConstraints(this.audioSettings.micDeviceId))
       .then((stream) => {
         if (this.destroyed) {
           for (const track of stream.getTracks()) {
@@ -352,13 +349,14 @@ export class VadController implements VadControllerLike {
   }
 
   private buildVadOptions(): Partial<RealTimeVADOptions> {
+    const tuning = resolveVadTuning(this.audioSettings);
     return {
       model: DEFAULT_VAD_TUNING.model,
       baseAssetPath: DEFAULT_VAD_TUNING.baseAssetPath,
       onnxWASMBasePath: DEFAULT_VAD_TUNING.onnxWASMBasePath,
-      positiveSpeechThreshold: DEFAULT_VAD_TUNING.positiveSpeechThreshold,
-      negativeSpeechThreshold: DEFAULT_VAD_TUNING.negativeSpeechThreshold,
-      minSpeechMs: DEFAULT_VAD_TUNING.minSpeechMs,
+      positiveSpeechThreshold: tuning.positiveSpeechThreshold,
+      negativeSpeechThreshold: tuning.negativeSpeechThreshold,
+      minSpeechMs: tuning.minSpeechMs,
       preSpeechPadMs: DEFAULT_VAD_TUNING.preSpeechPadMs,
       redemptionMs: DEFAULT_VAD_TUNING.redemptionMs,
       submitUserSpeechOnPause: false,

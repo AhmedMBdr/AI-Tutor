@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { subscribeAudioSettings } from "../audio/audioSettings";
 import {
   VadController,
   type VadControllerCallbacks,
@@ -90,8 +91,10 @@ export function useVoiceTutor(
   const isSessionActive = Boolean(sessionId) && sessionMode !== "ended";
 
   const [isVoiceInitializing, setIsVoiceInitializing] = useState(false);
+  const [audioSettingsVersion, setAudioSettingsVersion] = useState(0);
 
   const controllerRef = useRef<VadControllerLike | null>(null);
+  const pendingAudioSettingsReloadRef = useRef(false);
   const createControllerRef = useRef(options.createController);
   createControllerRef.current = options.createController;
 
@@ -99,6 +102,34 @@ export function useVoiceTutor(
   const pttHeldRef = useRef(false);
   const spaceKeyHeldRef = useRef(false);
   const pttPressSeqRef = useRef(0);
+
+  useEffect(() => {
+    return subscribeAudioSettings(() => {
+      const busy =
+        store.getState().activeVoiceCapture !== null ||
+        pttHeldRef.current ||
+        spaceKeyHeldRef.current ||
+        Boolean(controllerRef.current?.isPttActive());
+      if (busy) {
+        pendingAudioSettingsReloadRef.current = true;
+        return;
+      }
+      setAudioSettingsVersion((v) => v + 1);
+    });
+  }, [store]);
+
+  useEffect(() => {
+    if (
+      activeVoiceCapture === null &&
+      !pttHeldRef.current &&
+      !spaceKeyHeldRef.current &&
+      !controllerRef.current?.isPttActive() &&
+      pendingAudioSettingsReloadRef.current
+    ) {
+      pendingAudioSettingsReloadRef.current = false;
+      setAudioSettingsVersion((v) => v + 1);
+    }
+  }, [activeVoiceCapture]);
 
   useEffect(() => {
     autoVadStartedRef.current = false;
@@ -176,7 +207,7 @@ export function useVoiceTutor(
       }
       void instance.destroy();
     };
-  }, [isSessionActive, sessionId, store]);
+  }, [isSessionActive, sessionId, store, audioSettingsVersion]);
 
   useEffect(() => {
     const controller = controllerRef.current;
@@ -214,7 +245,7 @@ export function useVoiceTutor(
     return () => {
       cancelled = true;
     };
-  }, [isSessionActive, sessionId, micMode, store]);
+  }, [isSessionActive, sessionId, micMode, store, audioSettingsVersion]);
 
   const toggleAutoVad = useCallback(() => {
     if (isVoiceInitializing) {

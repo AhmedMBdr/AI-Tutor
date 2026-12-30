@@ -52,3 +52,49 @@ async def test_health_reports_kokoro_local_status(tmp_path: Path):
         app.dependency_overrides.clear()
         await registry.aclose()
         await mock_http.aclose()
+
+
+async def test_put_settings_hot_swaps_tts_provider_without_restart(tmp_path: Path):
+    vault_dir = tmp_path / "vault"
+    vault_dir.mkdir()
+    initial = AppSettings(
+        obsidian_vault_path=str(vault_dir),
+        stt_cache_root=str(tmp_path),
+        piper_voices_dir=str(tmp_path),
+        kokoro_models_dir=str(tmp_path),
+        providers={"tts_provider": "piper_local"},
+    )
+    store = SettingsStore(tmp_path / "config.local.json")
+    store.save(initial)
+    registry = ProviderRegistry(initial)
+    mock_http = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"data": [{"id": "qwen"}]}))
+    )
+
+    try:
+        with TestClient(app) as client:
+            orig_store = app.state.settings_store
+            orig_registry = app.state.provider_registry
+            orig_http = app.state.health_http_client
+            app.state.settings_store = store
+            app.state.provider_registry = registry
+            app.state.health_http_client = mock_http
+            try:
+                assert app.state.provider_registry.get_tts().provider_id == "piper_local"
+
+                updated = initial.model_dump()
+                updated["providers"]["tts_provider"] = "edge_tts"
+                r_put = client.put("/api/settings", json=updated)
+                assert r_put.status_code == 200
+                assert app.state.provider_registry.get_tts().provider_id == "edge_tts"
+
+                r_health = client.get("/api/health")
+                assert r_health.status_code == 200
+                assert r_health.json()["active_providers"]["tts"] == "edge_tts"
+            finally:
+                app.state.settings_store = orig_store
+                app.state.provider_registry = orig_registry
+                app.state.health_http_client = orig_http
+    finally:
+        await registry.aclose()
+        await mock_http.aclose()
