@@ -92,13 +92,15 @@ function hasMissingFigureFiles(
 }
 
 export function createBoardSync(
-  ctx: Pick<StoreCtx, "set" | "rt" | "engine">,
+  ctx: Pick<StoreCtx, "set" | "rt" | "engine"> & Partial<Pick<StoreCtx, "get">>,
   track: Pick<TrackItems, "pushTrackItem">,
 ) {
-  const { set, rt, engine } = ctx;
+  const { set, get, rt, engine } = ctx;
   const { pushTrackItem } = track;
+  let restoreGen = 0;
 
   const clearPendingRestore = () => {
+    restoreGen += 1;
     rt.pendingRestoreScene = null;
   };
 
@@ -159,6 +161,8 @@ export function createBoardSync(
       WhiteboardLayoutEngine["loadSnapshot"]
     >[0]["files"];
 
+    const gen = ++restoreGen;
+
     const scheduleFigureRehydration = (
       elements: typeof restoredElements,
       files: typeof restoredFiles,
@@ -167,15 +171,23 @@ export function createBoardSync(
       if (!hasMissingFigureFiles(elements, filesMap)) {
         return;
       }
+      const existingKeys = new Set(Object.keys(filesMap));
       void rehydrateFigureFiles(elements, files ?? {}).then((hydrated) => {
-        if (!rt.board) return;
-        const latestElements = engine.getElements();
-        const latestFiles = engine.getFiles();
-        engine.loadSnapshot({
-          elements: latestElements,
-          files: { ...hydrated, ...latestFiles },
-        });
-        syncEngineToBoard();
+        if (gen !== restoreGen || !rt.board) return;
+        const st = get?.();
+        if (rt.startingQuiz || st?.snapshot?.mode === "quiz" || st?.quiz != null) {
+          return;
+        }
+        const addedEntries = Object.entries(hydrated).filter(
+          ([id]) => !existingKeys.has(id),
+        );
+        if (addedEntries.length === 0) return;
+        const newFiles = Object.fromEntries(addedEntries) as Parameters<
+          WhiteboardLayoutEngine["mergeBaseSnapshotFiles"]
+        >[0];
+        if (engine.mergeBaseSnapshotFiles(newFiles)) {
+          syncEngineToBoard();
+        }
       });
     };
 
@@ -204,6 +216,7 @@ export function createBoardSync(
   };
 
   const restoreSavedBoard = (rawScene: Record<string, unknown> | null) => {
+    restoreGen += 1;
     if (!rawScene) {
       rt.pendingRestoreScene = null;
       return;
@@ -265,6 +278,7 @@ export function createBoardSync(
     rt.board = board;
     set({ board });
     if (!rt.board) {
+      restoreGen += 1;
       return;
     }
     if (rt.pendingRestoreScene) {

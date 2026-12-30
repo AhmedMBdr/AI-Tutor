@@ -322,4 +322,53 @@ describe("render_mermaid & show_figure adapter-isolated pipeline", () => {
     expect(afterAnnotate.addedItems.filter((i) => i.type === "annotation")).toHaveLength(2);
     expect(afterAnnotate.addedItems.filter((i) => i.type === "edge")).toHaveLength(2);
   });
+
+  it("test_rehighlighting_restored_highlighted_image_replaces_frame_without_duplicate_ids", async () => {
+    const loadFigureImage = vi.fn(async () => ({
+      fileId: "file_fig_cpu_01",
+      mime: "image/png",
+      dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+      assetUrl: "/api/prep/lectures/cs101/assets/fig_cpu_01.png",
+      naturalWidth: 800,
+      naturalHeight: 400,
+      created: 1700000000000,
+    }));
+
+    const engine1 = new SceneLayoutEngine({ compileMermaid, loadFigureImage });
+    const first = await engine1.applyActions([
+      {
+        type: "show_figure",
+        id: "cpu_fig",
+        figure_id: "fig_cpu_01",
+        label: "CPU Datapath",
+        zone: "center",
+      },
+      { type: "highlight", ids: ["cpu_fig"], style: "focus" },
+    ]);
+    const saved = sceneToElements(first.scene);
+
+    // Restore into a new engine and re-highlight with a different style ("warn")
+    const engine2 = new SceneLayoutEngine({ compileMermaid, loadFigureImage });
+    engine2.loadSnapshot({
+      elements: saved.elements,
+      files: Object.fromEntries(saved.files.map((f) => [f.id, f])),
+    });
+    const rehighlighted = await engine2.applyActions([
+      { type: "highlight", ids: ["cpu_fig"], style: "warn" },
+    ]);
+    const { elements } = sceneToElements(rehighlighted.scene);
+
+    // Every element ID must be unique (no duplicate cpu_fig__hl_frame)
+    const ids = elements.map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    const frames = elements.filter((e) => e.id === "cpu_fig__hl_frame");
+    expect(frames).toHaveLength(1);
+    expect(frames[0]!.strokeColor).toBe(getHighlightStyle("warn").strokeColor);
+
+    const frameIdx = elements.findIndex((e) => e.id === "cpu_fig__hl_frame");
+    const imgIdx = elements.findIndex((e) => e.id === "cpu_fig");
+    expect(frameIdx).toBeGreaterThan(-1);
+    expect(frameIdx).toBeLessThan(imgIdx);
+  });
 });

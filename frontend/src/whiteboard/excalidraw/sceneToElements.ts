@@ -303,7 +303,7 @@ function applyHighlightsToElements(
     }
     const cd = el.customData as Record<string, unknown> | undefined;
     if (cd?.kind === "highlight_frame") {
-      out.push(el);
+      if (typeof cd.semanticId !== "string" || !highlights[cd.semanticId]) out.push(el);
       continue;
     }
     const { targetId, isTable } = resolveHighlightTargetId(el);

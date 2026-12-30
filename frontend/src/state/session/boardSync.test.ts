@@ -260,4 +260,165 @@ describe("createBoardSync deferred restore & detached serialization", () => {
     expect(loaded!.dataUrl.startsWith("data:image/png;base64,")).toBe(true);
     fetchSpy.mockRestore();
   });
+
+  it("rehydrates stripped figure files without flattening live scene items or highlights", async () => {
+    let resolveFetch!: (resp: Response) => void;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+
+    const rt = createSessionRuntime();
+    const engine = new WhiteboardLayoutEngine();
+    const set = vi.fn();
+    const get = vi.fn(() => ({ snapshot: { mode: "main" }, quiz: null }) as never);
+    const sync = createBoardSync(
+      { set, get, rt, engine },
+      { pushTrackItem: vi.fn() },
+    );
+    const { adapter, rendered } = makeFakeBoardAdapter();
+    sync.attachBoard(adapter);
+
+    // Restore a scene containing a figure whose binary file was stripped on save
+    sync.restoreSavedBoard({
+      type: "excalidraw",
+      version: 2,
+      source: "local-ai-tutor",
+      elements: [
+        {
+          id: "cpu_fig",
+          type: "image",
+          fileId: "fig_file_cpu",
+          x: 100,
+          y: 120,
+          width: 400,
+          height: 200,
+          isDeleted: false,
+          customData: {
+            semanticId: "cpu_fig",
+            label: "CPU Datapath",
+            kind: "figure",
+            figureId: "fig_cpu_01",
+            figureAssetUrl: "/api/prep/lectures/cs101/assets/fig_cpu_01.png",
+          },
+        },
+      ],
+      appState: {},
+      files: {},
+    });
+
+    // While figure asset fetch is still in flight, apply a live beat with node + highlight
+    await engine.applyActions([
+      { type: "add_node", id: "live_alu", kind: "box", label: "ALU", zone: "right" },
+      { type: "highlight", ids: ["live_alu"], style: "focus" },
+    ]);
+    expect(engine.getSceneGraph().items.map((i) => i.id)).toContain("live_alu");
+    expect(engine.getSceneGraph().highlights["live_alu"]).toBe("focus");
+
+    // Resolve the in-flight figure fetch
+    resolveFetch(
+      new Response(new Uint8Array([137, 80, 78, 71]), {
+        status: 200,
+        headers: { "Content-Type": "image/png" },
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(engine.getFiles()["fig_file_cpu"]).toBeDefined();
+    });
+
+    // Live scene items and highlights MUST remain intact (not flattened into baseSnapshot)
+    expect(engine.getSceneGraph().items.map((i) => i.id)).toContain("live_alu");
+    expect(engine.getSceneGraph().highlights["live_alu"]).toBe("focus");
+    expect(rendered.length).toBeGreaterThanOrEqual(2);
+    fetchSpy.mockRestore();
+  });
+
+  it("cancels stale in-flight figure rehydration on reset/clearPendingRestore and during quiz mode", async () => {
+    const resolvers: Array<(resp: Response) => void> = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    const makeStrippedScene = (fileId: string): Record<string, unknown> => ({
+      type: "excalidraw",
+      version: 2,
+      source: "local-ai-tutor",
+      elements: [
+        {
+          id: "fig_1",
+          type: "image",
+          fileId,
+          x: 80,
+          y: 80,
+          width: 300,
+          height: 150,
+          isDeleted: false,
+          customData: {
+            semanticId: "fig_1",
+            label: "Fig",
+            kind: "figure",
+            figureId: fileId,
+            figureAssetUrl: `/api/prep/lectures/cs101/assets/${fileId}.png`,
+          },
+        },
+      ],
+      appState: {},
+      files: {},
+    });
+
+    // Case A: clearPendingRestore (session reset) cancels in-flight rehydration
+    const rtA = createSessionRuntime();
+    const engineA = new WhiteboardLayoutEngine();
+    const syncA = createBoardSync(
+      { set: vi.fn(), get: vi.fn(() => ({ snapshot: { mode: "main" }, quiz: null }) as never), rt: rtA, engine: engineA },
+      { pushTrackItem: vi.fn() },
+    );
+    const boardA = makeFakeBoardAdapter();
+    syncA.attachBoard(boardA.adapter);
+    syncA.restoreSavedBoard(makeStrippedScene("stale_fig"));
+    const rendersBeforeReset = boardA.rendered.length;
+
+    syncA.clearPendingRestore();
+    engineA.reset();
+
+    resolvers.shift()!(
+      new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "Content-Type": "image/png" } }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(boardA.rendered).toHaveLength(rendersBeforeReset);
+    expect(engineA.getFiles()["stale_fig"]).toBeUndefined();
+
+    // Case B: entering quiz mode suppresses stale rehydration render
+    let mode: "main" | "quiz" = "main";
+    const rtB = createSessionRuntime();
+    const engineB = new WhiteboardLayoutEngine();
+    const syncB = createBoardSync(
+      {
+        set: vi.fn(),
+        get: vi.fn(() => ({ snapshot: { mode }, quiz: mode === "quiz" ? {} : null }) as never),
+        rt: rtB,
+        engine: engineB,
+      },
+      { pushTrackItem: vi.fn() },
+    );
+    const boardB = makeFakeBoardAdapter();
+    syncB.attachBoard(boardB.adapter);
+    syncB.restoreSavedBoard(makeStrippedScene("quiz_clash_fig"));
+    const rendersBeforeQuiz = boardB.rendered.length;
+
+    mode = "quiz";
+    resolvers.shift()!(
+      new Response(new Uint8Array([4, 5, 6]), { status: 200, headers: { "Content-Type": "image/png" } }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(boardB.rendered).toHaveLength(rendersBeforeQuiz);
+    expect(engineB.getFiles()["quiz_clash_fig"]).toBeUndefined();
+
+    fetchSpy.mockRestore();
+  });
 });

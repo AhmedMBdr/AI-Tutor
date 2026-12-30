@@ -177,6 +177,10 @@ export class WhiteboardLayoutEngine {
     });
   }
 
+  mergeBaseSnapshotFiles(files: Record<string, BinaryFileData>): boolean {
+    return this.core.mergeBaseSnapshotFiles(files as Record<string, unknown>);
+  }
+
   async applyBeat(beat: Beat): Promise<LayoutApplyResult> {
     return this.applyActions(beat.actions);
   }

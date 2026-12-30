@@ -137,6 +137,18 @@ export class SceneLayoutEngine {
     this.branchStack.clear();
   }
 
+  mergeBaseSnapshotFiles(files: Record<string, unknown>): boolean {
+    const base = this.state.scene.baseSnapshot;
+    if (!base) return false;
+    let added = false;
+    for (const [id, data] of Object.entries(files)) {
+      if (id in base.files) continue;
+      base.files[id] = structuredClone(data);
+      added = true;
+    }
+    return added;
+  }
+
   loadSnapshot(snapshot: {
     elements: readonly unknown[];
     files?: Record<string, unknown> | null;
