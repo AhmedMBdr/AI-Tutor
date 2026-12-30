@@ -159,7 +159,11 @@ export type ClientWsMessage =
       board_scene?: Record<string, unknown> | null;
     };
 
-export type ServerWsMessage =
+type WithOptionalTurnSeq<T> = T extends { type: string }
+  ? T & { turn_seq?: number }
+  : T;
+
+export type ServerWsMessage = WithOptionalTurnSeq<
   | { type: "SESSION_STATE"; snapshot: SessionStateSnapshot }
   | {
       type: "VOICE_TRANSCRIPT";
@@ -224,4 +228,5 @@ export type ServerWsMessage =
       code: string;
       message: string;
       recoverable?: boolean;
-    };
+    }
+>;

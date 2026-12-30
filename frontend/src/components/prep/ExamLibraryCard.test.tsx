@@ -140,6 +140,8 @@ describe("ExamLibraryCard", () => {
 
     vi.useRealTimers();
     fireEvent.click(screen.getByRole("button", { name: /delete/i }));
+    expect(deletedSlug).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /confirm/i }));
 
     await waitFor(() => {
       expect(deletedSlug).toBe("os-midterm-2025");

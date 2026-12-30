@@ -2,7 +2,7 @@ import type { ClientQuizItem, QuizServerWsMessage, QuizUiState } from "../../../
 import type { WhiteboardLayoutEngine } from "../../../whiteboard/layoutEngine";
 import type { BeatQueue } from "../beatQueue";
 import type { BoardSync } from "../boardSync";
-import type { StoreCtx } from "../runtime";
+import { recordCancelledTurnId, type StoreCtx } from "../runtime";
 import type { WsClient } from "../wsClient";
 
 export type QuizActionDeps = Pick<BeatQueue, "cancelLocalTurn"> &
@@ -38,11 +38,21 @@ export function createQuizActions(
     }
     engine.reset();
     if (item.starter_actions && item.starter_actions.length > 0) {
-      rt.board?.setDrawingMode(true);
       const itemId = item.item_id;
-      void engine.applyActions(item.starter_actions).then(() => {
-        if (get().quiz?.activeItem?.item_id === itemId) rt.board?.clearForQuiz(engine.getRenderPayload());
-      });
+      void engine
+        .applyActions(item.starter_actions)
+        .then(() => {
+          if (get().quiz?.activeItem?.item_id === itemId) {
+            rt.board?.clearForQuiz(engine.getRenderPayload());
+            rt.board?.setDrawingMode(true);
+          }
+        })
+        .catch(() => {
+          if (get().quiz?.activeItem?.item_id === itemId) {
+            rt.board?.clearForQuiz();
+            rt.board?.setDrawingMode(true);
+          }
+        });
       return;
     }
     rt.board?.clearForQuiz();
@@ -56,11 +66,29 @@ export function createQuizActions(
     if (saved) restoreSavedBoard(saved);
   };
 
+  const cancelActiveHintTurn = () => {
+    const activeTurnId = get().activeTurnId;
+    if (activeTurnId) {
+      recordCancelledTurnId(rt, activeTurnId);
+    }
+    if (activeTurnId !== null || rt.draining || rt.workQueue.length > 0) {
+      cancelLocalTurn(false);
+    }
+  };
+
   const startQuiz = (formatOverride?: "whiteboard_draw") => {
+    if (!get().wsConnected || rt.startingQuiz) return;
+    rt.startingQuiz = true;
     cancelLocalTurn(true);
+    sendWs({ type: "CANCEL_TURN" });
     if (!rt.savedLessonBoardBeforeQuiz) rt.savedLessonBoardBeforeQuiz = serializeCurrentBoard();
     set({ lastError: null });
-    sendWs({ type: "START_QUIZ", board_scene: rt.savedLessonBoardBeforeQuiz, format_override: formatOverride ?? null });
+    const sent = sendWs({
+      type: "START_QUIZ",
+      board_scene: rt.savedLessonBoardBeforeQuiz,
+      format_override: formatOverride ?? null,
+    });
+    if (!sent) rt.startingQuiz = false;
   };
 
   const setQuizSelectedOption = (selectedOption: string) => patchQuiz({ selectedOption });
@@ -92,7 +120,11 @@ export function createQuizActions(
     }
     if (get().quiz?.activeItem?.item_id !== itemId) return;
     const studentElements = rt.board ? rt.board.getStudentElements() : [];
-    if (!exported && studentElements.length === 0) {
+    const hasStarterActions = (item.starter_actions?.length ?? 0) > 0;
+    if (
+      (hasStarterActions && studentElements.length === 0) ||
+      (!exported && studentElements.length === 0)
+    ) {
       patchQuiz({ submitting: false }, { status: "idle", lastError: "Draw on the whiteboard before submitting." });
       return;
     }
@@ -130,6 +162,7 @@ export function createQuizActions(
   };
 
   const exitQuiz = () => {
+    rt.startingQuiz = false;
     audioPlayer.stopAll();
     restoreLessonBoardAfterQuiz();
     set({ quiz: null, lastError: null, status: "idle" });
@@ -138,6 +171,8 @@ export function createQuizActions(
 
   const handlers = {
     onQuizStarted: (msg: QuizMsg<"QUIZ_STARTED">) => {
+      rt.startingQuiz = false;
+      cancelActiveHintTurn();
       const items = msg.items ?? [];
       const currentIndex = Math.max(0, Math.min(msg.current_index ?? 0, Math.max(0, items.length - 1)));
       const activeItem = items[currentIndex] ?? null;
@@ -161,6 +196,7 @@ export function createQuizActions(
     },
 
     onQuizItemReady: (msg: QuizMsg<"QUIZ_ITEM_READY">) => {
+      cancelActiveHintTurn();
       const prev = get().quiz;
       const items = prev ? [...prev.items] : [];
       items[msg.current_index] = msg.item;
@@ -183,10 +219,16 @@ export function createQuizActions(
       prepareBoardForItem(msg.item);
     },
 
-    onQuizFinishRequested: (_msg: QuizMsg<"QUIZ_FINISH_REQUESTED">) => {
+    onQuizFinishRequested: (msg: QuizMsg<"QUIZ_FINISH_REQUESTED">) => {
       const quiz = get().quiz;
       const item = quiz?.activeItem;
       if (!quiz || !item || quiz.submitting) return;
+      if (quiz.verbalFallback && quiz.verbalFallback.itemId === item.item_id) {
+        const walkthrough = msg.transcript.trim();
+        if (walkthrough) submitVerbalWalkthrough(walkthrough);
+        else set({ status: "idle", lastError: "Explain your drawing before submitting." });
+        return;
+      }
       if (item.format === "whiteboard_draw") void submitQuizDrawing();
       else if (item.format === "mcq") {
         if (quiz.selectedOption.trim()) submitQuizAnswer({ selectedOption: quiz.selectedOption });
@@ -225,14 +267,15 @@ export function createQuizActions(
     },
 
     onQuizFeedbackAudio: (msg: QuizMsg<"QUIZ_FEEDBACK_AUDIO">) => {
-      audioPlayer.stopAll();
-      const beatId = `quiz-${msg.item_id}-${++rt.quizAudioSeq}`;
-      audioPlayer.enqueueChunk({ beatId, audioB64: msg.audio_b64, mediaType: msg.media_type });
-      audioPlayer.markBeatAudioComplete(beatId);
-      void audioPlayer.playBeatSpeech(beatId, get().quiz?.lastResult?.feedback ?? "", 0);
+      void audioPlayer.playEphemeralAudio({
+        audioB64: msg.audio_b64,
+        mediaType: msg.media_type,
+        fallbackText: get().quiz?.lastResult?.feedback ?? "",
+      });
     },
 
     onQuizClosed: (_msg: QuizMsg<"QUIZ_CLOSED">) => {
+      rt.startingQuiz = false;
       if (get().quiz !== null || rt.savedLessonBoardBeforeQuiz !== null) {
         restoreLessonBoardAfterQuiz();
         set({ quiz: null, status: "idle" });

@@ -1,7 +1,7 @@
 import type { WhiteboardAction } from "../../types/dsl";
 import type { WhiteboardLayoutEngine } from "../../whiteboard/layoutEngine";
 import type { BoardSync } from "./boardSync";
-import type { StoreCtx } from "./runtime";
+import { recordCancelledTurnId, type StoreCtx } from "./runtime";
 import type { TrackItems } from "./trackItems";
 import type { WsClient } from "./wsClient";
 
@@ -34,8 +34,16 @@ export function createBeatQueue(
 
   const cancelLocalTurn = (recordTurnId = true) => {
     const currentTurnId = get().activeTurnId;
-    if (recordTurnId && currentTurnId) {
-      rt.cancelledTurnIds.add(currentTurnId);
+    if (recordTurnId) {
+      if (currentTurnId) {
+        recordCancelledTurnId(rt, currentTurnId);
+      }
+      if (rt.lastSeenTurnSeq > 0) {
+        rt.minAcceptedTurnSeq = Math.max(
+          rt.minAcceptedTurnSeq,
+          rt.lastSeenTurnSeq + 1,
+        );
+      }
     }
     rt.cancelFence += 1;
     rt.workQueue = [];
@@ -101,122 +109,148 @@ export function createBeatQueue(
           continue;
         }
 
-        if (item.kind === "branch_open") {
-          await applyBranchOpenIdempotent(item.branch.title);
-          continue;
-        }
-
-        if (item.kind === "branch_close") {
-          const closed = await applyBranchCloseIdempotent(item.branch.title);
-          if (closed && item.turnId) {
-            rt.wsClosedBranchCountByTurn.set(
-              item.turnId,
-              (rt.wsClosedBranchCountByTurn.get(item.turnId) ?? 0) + 1,
-            );
+        try {
+          if (item.kind === "branch_open") {
+            await applyBranchOpenIdempotent(item.branch.title);
+            continue;
           }
-          continue;
-        }
 
-        // Beat execution: filter redundant open_branch/close_branch actions
-        // so WS branch events and DSL actions never double-push/pop.
-        const { beat, turnId } = item;
-        if (turnId !== get().activeTurnId || myFence !== rt.cancelFence) {
-          break;
-        }
-
-        const filteredActions: WhiteboardAction[] = [];
-        const simulatedStack = [...engine.getBranchTitles()];
-        let wsCloseCredits = rt.wsClosedBranchCountByTurn.get(turnId) ?? 0;
-        let openedBranchTitle: string | null = null;
-        let closedBranchTitle: string | null = null;
-
-        for (const action of beat.actions) {
-          if (action.type === "open_branch") {
-            if (
-              simulatedStack.length > 0 &&
-              simulatedStack[simulatedStack.length - 1] === action.title
-            ) {
-              continue;
+          if (item.kind === "branch_close") {
+            const closed = await applyBranchCloseIdempotent(item.branch.title);
+            if (closed && item.turnId) {
+              rt.wsClosedBranchCountByTurn.set(
+                item.turnId,
+                (rt.wsClosedBranchCountByTurn.get(item.turnId) ?? 0) + 1,
+              );
             }
-            simulatedStack.push(action.title);
-            openedBranchTitle = action.title;
-          } else if (action.type === "close_branch") {
-            if (wsCloseCredits > 0) {
-              wsCloseCredits -= 1;
-              continue;
-            }
-            if (simulatedStack.length === 0) {
-              continue;
-            }
-            closedBranchTitle = simulatedStack.pop() ?? null;
+            continue;
           }
-          filteredActions.push(action);
-        }
-        rt.wsClosedBranchCountByTurn.delete(turnId);
 
-        const inWhiteboardQuiz =
-          get().quiz?.activeItem?.format === "whiteboard_draw";
-        if (!inWhiteboardQuiz || filteredActions.length > 0) {
-          if (inWhiteboardQuiz && rt.board) {
-            const snap = rt.board.restore(
-              rt.board.serialize({ excludeDeleted: true }),
-            );
-            if (snap) {
-              engine.loadSnapshot({
-                elements: snap.elements as SnapshotArg["elements"],
-                files: snap.files as SnapshotArg["files"],
-              });
-            }
-          }
-          const layoutResult = await engine.applyActions(filteredActions);
-          if (myFence !== rt.cancelFence || turnId !== get().activeTurnId) {
+          // Beat execution: filter redundant open_branch/close_branch actions
+          // so WS branch events and DSL actions never double-push/pop.
+          const { beat, turnId } = item;
+          if (turnId !== get().activeTurnId || myFence !== rt.cancelFence) {
             break;
           }
 
-          syncEngineToBoard(layoutResult.newElements.map((el) => el.id));
-          syncBranchState();
-        }
+          const filteredActions: WhiteboardAction[] = [];
+          const simulatedStack = [...engine.getBranchTitles()];
+          let wsCloseCredits = rt.wsClosedBranchCountByTurn.get(turnId) ?? 0;
+          let openedBranchTitle: string | null = null;
+          let closedBranchTitle: string | null = null;
 
-        if (openedBranchTitle) {
-          pushTrackItem({
-            kind: "branch_open",
-            text: `Branch: ${openedBranchTitle}`,
-            branchTitle: openedBranchTitle,
-            inBranch: true,
+          for (const action of beat.actions) {
+            if (action.type === "open_branch") {
+              if (
+                simulatedStack.length > 0 &&
+                simulatedStack[simulatedStack.length - 1] === action.title
+              ) {
+                continue;
+              }
+              simulatedStack.push(action.title);
+              openedBranchTitle = action.title;
+            } else if (action.type === "close_branch") {
+              if (wsCloseCredits > 0) {
+                wsCloseCredits -= 1;
+                continue;
+              }
+              if (simulatedStack.length === 0) {
+                continue;
+              }
+              closedBranchTitle = simulatedStack.pop() ?? null;
+            }
+            filteredActions.push(action);
+          }
+          rt.wsClosedBranchCountByTurn.delete(turnId);
+
+          const inWhiteboardQuiz =
+            get().quiz?.activeItem?.format === "whiteboard_draw";
+          if (!inWhiteboardQuiz || filteredActions.length > 0) {
+            if (inWhiteboardQuiz && rt.board) {
+              const snap = rt.board.restore(
+                rt.board.serialize({ excludeDeleted: true }),
+              );
+              if (snap) {
+                engine.loadSnapshot({
+                  elements: snap.elements as SnapshotArg["elements"],
+                  files: snap.files as SnapshotArg["files"],
+                });
+              }
+            }
+            const preSessionId = get().sessionId;
+            const preObjIdx = get().snapshot?.current_objective_index;
+            const preQuizItemId = get().quiz?.activeItem?.item_id ?? null;
+            const preInBranch = engine.getBranchTitles().length > 0;
+            const preElements = engine.getElements();
+            const preFiles = engine.getFiles();
+
+            const layoutResult = await engine.applyActions(filteredActions);
+            if (myFence !== rt.cancelFence || turnId !== get().activeTurnId) {
+              if (
+                !preInBranch &&
+                get().sessionId === preSessionId &&
+                get().snapshot?.current_objective_index === preObjIdx &&
+                (get().quiz?.activeItem?.item_id ?? null) === preQuizItemId
+              ) {
+                engine.loadSnapshot({
+                  elements: preElements,
+                  files: preFiles,
+                });
+                syncBranchState();
+              }
+              break;
+            }
+
+            syncEngineToBoard(layoutResult.newElements.map((el) => el.id));
+            syncBranchState();
+          }
+
+          if (openedBranchTitle) {
+            pushTrackItem({
+              kind: "branch_open",
+              text: `Branch: ${openedBranchTitle}`,
+              branchTitle: openedBranchTitle,
+              inBranch: true,
+            });
+          }
+          if (closedBranchTitle) {
+            pushTrackItem({
+              kind: "branch_close",
+              text: `Returned from ${closedBranchTitle}`,
+              branchTitle: closedBranchTitle,
+              inBranch: false,
+            });
+          }
+
+          const inBranch = engine.getBranchTitles().length > 0;
+          set({
+            activeBeatId: beat.beat_id,
+            currentCaption: beat.speech_text,
+            status: get().isPaused ? "paused" : "speaking",
           });
-        }
-        if (closedBranchTitle) {
           pushTrackItem({
-            kind: "branch_close",
-            text: `Returned from ${closedBranchTitle}`,
-            branchTitle: closedBranchTitle,
-            inBranch: false,
+            kind: "beat",
+            text: beat.speech_text,
+            beatId: beat.beat_id,
+            language: get().snapshot?.language,
+            inBranch,
           });
-        }
 
-        const inBranch = engine.getBranchTitles().length > 0;
-        set({
-          activeBeatId: beat.beat_id,
-          currentCaption: beat.speech_text,
-          status: get().isPaused ? "paused" : "speaking",
-        });
-        pushTrackItem({
-          kind: "beat",
-          text: beat.speech_text,
-          beatId: beat.beat_id,
-          language: get().snapshot?.language,
-          inBranch,
-        });
-
-        const playResult = await audioPlayer.playBeatSpeech(
-          beat.beat_id,
-          beat.speech_text,
-          beat.pause_ms ?? 0,
-        );
-        if (myFence !== rt.cancelFence || playResult.aborted) {
-          break;
+          const playResult = await audioPlayer.playBeatSpeech(
+            beat.beat_id,
+            beat.speech_text,
+            beat.pause_ms ?? 0,
+            turnId,
+          );
+          if (myFence !== rt.cancelFence || playResult.aborted) {
+            break;
+          }
+          set({ hasReplayableBeat: audioPlayer.hasReplayableBeat() });
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : "Failed to render tutor beat.";
+          set({ lastError: message });
         }
-        set({ hasReplayableBeat: audioPlayer.hasReplayableBeat() });
       }
     } finally {
       rt.draining = false;

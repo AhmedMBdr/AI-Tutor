@@ -138,7 +138,7 @@ describe("QuizPanel, QuizModeBanner & TutorModeBanners", () => {
     const { rerender } = render(<QuizPanel />);
 
     fireEvent.click(
-      screen.getByRole("button", { name: /B.*Translation Lookaside Buffer/i }),
+      screen.getByRole("radio", { name: /B.*Translation Lookaside Buffer/i }),
     );
     fireEvent.click(screen.getByRole("button", { name: /submit answer/i }));
 
@@ -289,5 +289,86 @@ describe("QuizPanel, QuizModeBanner & TutorModeBanners", () => {
     rerender(<QuizModeBanner />);
     expect(screen.getByRole("button", { name: /ask hint/i })).toBeDisabled();
     expect(screen.queryByRole("button", { name: /practice on whiteboard/i })).toBeNull();
+  });
+
+  it("test_quiz_panel_collapses_renders_answering_style_notes_and_resets_verbal_draft", () => {
+    const resultWithStyle: QuizGradeResultPayload = {
+      item_id: "obj-01-q1",
+      passed: true,
+      feedback: "Good answer.",
+      correct_answer: "B",
+      mistake_notes: [],
+      board_actions: [],
+      graded_via: "answer_key",
+      answering_style_notes: "State both the cache hit latency and miss penalty explicitly.",
+      hints_used: 0,
+      attempt_number: 1,
+      can_retry: false,
+      has_next_item: true,
+      next_index: 1,
+    };
+
+    useSessionStore.setState({
+      quiz: makeQuizState({ lastResult: resultWithStyle }),
+    });
+
+    const { rerender } = render(<QuizPanel />);
+
+    // Answering style notes must render inside QuizResultCard.
+    expect(
+      screen.getByText(/State both the cache hit latency and miss penalty explicitly\./i),
+    ).toBeInTheDocument();
+
+    // Collapse toggle hides the panel body, expand shows it again.
+    const toggleBtn = screen.getByTestId("quiz-panel-toggle");
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByText(/Which component caches recent virtual-to-physical translations/i),
+    ).toBeNull();
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByText(/Which component caches recent virtual-to-physical translations/i),
+    ).toBeInTheDocument();
+
+    // Changing fallback.itemId resets the verbal walkthrough draft textarea.
+    act(() => {
+      useSessionStore.setState({
+        quiz: makeQuizState({
+          currentIndex: 1,
+          activeItem: drawItem,
+          verbalFallback: {
+            itemId: "obj-01-wb-1",
+            reason: "No vision model",
+            prompt: "Walk through item 1.",
+          },
+        }),
+      });
+    });
+    rerender(<QuizPanel />);
+
+    const textarea = screen.getByLabelText(/verbal walkthrough/i) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Draft for item 1" } });
+    expect(textarea.value).toBe("Draft for item 1");
+
+    act(() => {
+      useSessionStore.setState({
+        quiz: makeQuizState({
+          currentIndex: 1,
+          activeItem: { ...drawItem, item_id: "obj-01-wb-2" },
+          verbalFallback: {
+            itemId: "obj-01-wb-2",
+            reason: "No vision model",
+            prompt: "Walk through item 2.",
+          },
+        }),
+      });
+    });
+    rerender(<QuizPanel />);
+
+    expect((screen.getByLabelText(/verbal walkthrough/i) as HTMLTextAreaElement).value).toBe("");
   });
 });

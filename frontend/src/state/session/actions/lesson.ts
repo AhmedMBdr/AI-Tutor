@@ -1,4 +1,5 @@
 import { getVisibleBoardSummary } from "../../../whiteboard/pointerTracker";
+import { appendQuizStudentSummary } from "./voice";
 import type { BeatQueue } from "../beatQueue";
 import type { BoardSync } from "../boardSync";
 import type { StoreCtx } from "../runtime";
@@ -103,9 +104,13 @@ export function createLessonActions(
 
       // Sync ONLY committed beats currently rendered on the whiteboard.
       const activeCanvasIds = engine.getNodes().map((n) => n.semanticId);
-      const boardSummary = getVisibleBoardSummary(engine.getElements(), {
-        pointed,
-      });
+      const boardSummary = appendQuizStudentSummary(
+        getVisibleBoardSummary(engine.getElements(), {
+          pointed,
+        }),
+        get().quiz,
+        rt.board,
+      );
       sendWs({
         type: "COMMITTED_BOARD_SYNC",
         active_canvas_ids: activeCanvasIds,
