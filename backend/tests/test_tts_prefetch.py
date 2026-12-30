@@ -212,7 +212,7 @@ def _receive_until(ws: Any, target_type: str, *, limit: int = 40) -> list[dict[s
 async def test_prefetch_synthesizes_beats_concurrently_and_emits_in_order() -> None:
     tts = _TimedTTSProvider(
         provider_id_name="edge_tts",
-        delays_by_text={"Beat one": 0.08, "Beat two": 0.02},
+        delays_by_text={"Beat one": 0.14, "Beat two": 0.10},
     )
     assert tts_concurrency_for(tts) == 3
 
@@ -239,7 +239,7 @@ async def test_prefetch_synthesizes_beats_concurrently_and_emits_in_order() -> N
     assert results[0][2] is not None and results[0][2].audio_bytes == b"AUDIO:Beat one"
     assert results[1][2] is not None and results[1][2].audio_bytes == b"AUDIO:Beat two"
     assert results[0][3] is None and results[1][3] is None
-    assert elapsed < 0.11, f"Expected concurrent prefetch <0.11s, got {elapsed:.3f}s"
+    assert elapsed < 0.22, f"Expected concurrent prefetch <0.22s (serial >=0.24s), got {elapsed:.3f}s"
 
 
 async def test_prefetch_bounds_local_cpu_tts_concurrency_to_1() -> None:
