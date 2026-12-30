@@ -69,6 +69,9 @@ class ExamVaultStore:
     def exam_assets_dir(self, slug: str) -> Path:
         return self._vault._safe_path("exams", slug, "assets")
 
+    def resolve_exam_asset(self, slug: str, filename: str) -> Path:
+        return self._vault._safe_path("exams", slug, "assets", filename)
+
     def write_exam(self, doc: ExamDocument) -> Path:
         slug = doc.index.slug
         dir_path = self.exam_dir(slug)

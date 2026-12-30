@@ -5,6 +5,7 @@ import tempfile
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
 
 from app.api.system import SettingsStoreDep
 from app.config import SettingsStore
@@ -102,6 +103,18 @@ def get_exam_job_status(job_id: str, manager: ExamJobManagerDep) -> ExamJobStatu
 @router.get("/exams")
 def list_exams(store: SettingsStoreDep) -> list[ExamIndex]:
     return _get_exam_store(store).list_exams()
+
+
+@router.get("/exams/{slug}/assets/{filename:path}")
+def get_exam_asset(slug: str, filename: str, store: SettingsStoreDep) -> FileResponse:
+    exam_store = _get_exam_store(store)
+    try:
+        asset_path = exam_store.resolve_exam_asset(slug, filename)
+    except VaultPathEscapeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not asset_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Exam asset not found: {filename}")
+    return FileResponse(asset_path)
 
 
 @router.get("/exams/{slug}")

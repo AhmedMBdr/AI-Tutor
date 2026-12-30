@@ -75,4 +75,5 @@ class ObjectiveUpdateRequest(BaseModel):
 
 class AlignExamRequest(BaseModel):
     exam_slug: str | None = None
+    exam_slugs: list[str] = Field(default_factory=list)
     mode: ExamAlignMode = "auto"
