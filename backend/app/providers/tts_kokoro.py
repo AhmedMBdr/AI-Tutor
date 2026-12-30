@@ -99,8 +99,8 @@ class KokoroLocalTTSProvider(TTSProvider):
         selected_voice = voice or self._voice_en
 
         def _run() -> bytes:
-            model = self._get_or_load()
             try:
+                model = self._get_or_load()
                 samples, sample_rate = (
                     model.create(text, voice=selected_voice, speed=1.0, lang="en-us")
                     if hasattr(model, "create")

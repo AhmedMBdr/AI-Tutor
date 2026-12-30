@@ -65,22 +65,26 @@ export function SettingsPopover({ onSaved }: SettingsPopoverProps) {
   const [error, setError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const settingsRef = useRef<AppSettings | null>(null);
+  const confirmedRef = useRef<AppSettings | null>(null);
   const saveSeqRef = useRef(0);
+  const confirmedSeqRef = useRef(0);
 
   useEffect(() => {
     if (!open) return;
     let active = true;
+    const loadSeq = saveSeqRef.current;
     setError(null);
     setStatusText("Loading...");
     fetchSettings()
       .then((loaded) => {
-        if (!active) return;
+        if (!active || saveSeqRef.current !== loadSeq) return;
+        confirmedRef.current = loaded;
         settingsRef.current = loaded;
         setSettings(loaded);
         setStatusText("");
       })
       .catch((err) => {
-        if (!active) return;
+        if (!active || saveSeqRef.current !== loadSeq) return;
         setError(err instanceof Error ? err.message : "Failed to load settings");
         setStatusText("");
       });
@@ -109,6 +113,10 @@ export function SettingsPopover({ onSaved }: SettingsPopoverProps) {
     const seq = ++saveSeqRef.current;
     try {
       const saved = await saveSettings(next);
+      if (seq > confirmedSeqRef.current) {
+        confirmedSeqRef.current = seq;
+        confirmedRef.current = saved;
+      }
       if (seq === saveSeqRef.current) {
         settingsRef.current = saved;
         setSettings(saved);
@@ -117,6 +125,8 @@ export function SettingsPopover({ onSaved }: SettingsPopoverProps) {
       onSaved?.();
     } catch (err) {
       if (seq === saveSeqRef.current) {
+        settingsRef.current = confirmedRef.current;
+        setSettings(confirmedRef.current);
         setError(err instanceof Error ? err.message : "Failed to save settings");
         setStatusText("");
       }

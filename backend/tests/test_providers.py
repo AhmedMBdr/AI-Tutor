@@ -447,3 +447,39 @@ async def test_fallback_tts_routes_en_through_kokoro_then_piper_and_ar_eg_to_pip
     assert res_kokoro_ar.voice == "piper-ar"
     with pytest.raises(ModelNotInstalledError):
         await kokoro_chain.synthesize("Hello", language="en")
+
+
+async def test_kokoro_loader_error_wraps_as_provider_unavailable_and_falls_back_to_piper(tmp_path: Path):
+    from app.providers.base import TTSProvider, TTSResult
+
+    models_dir = tmp_path / "kokoro"
+    models_dir.mkdir()
+    (models_dir / "kokoro-v1.0.int8.onnx").write_bytes(b"corrupt")
+    (models_dir / "voices-v1.0.bin").write_bytes(b"voices")
+
+    def broken_loader(_onnx: Path, _voices: Path):
+        raise RuntimeError("InvalidProtobuf: corrupt onnx")
+
+    kokoro = KokoroLocalTTSProvider(models_dir=models_dir, model_loader=broken_loader)
+    with pytest.raises(ProviderUnavailableError, match="corrupt onnx"):
+        await kokoro.synthesize("Hello", language="en")
+
+    class FailingEdge(TTSProvider):
+        @property
+        def provider_id(self) -> str:
+            return "edge_tts"
+
+        async def synthesize(self, text: str, language: str = "en", voice: str | None = None, cancel_event=None) -> TTSResult:
+            raise ProviderUnavailableError("edge offline")
+
+    class StubPiper(TTSProvider):
+        @property
+        def provider_id(self) -> str:
+            return "piper_local"
+
+        async def synthesize(self, text: str, language: str = "en", voice: str | None = None, cancel_event=None) -> TTSResult:
+            return TTSResult(audio_bytes=b"RIFFpiper", media_type="audio/wav", voice="piper-en")
+
+    chain = FallbackTTSProvider(FailingEdge(), [kokoro, StubPiper()])
+    res = await chain.synthesize("Hello", language="en")
+    assert res.voice == "piper-en"

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppSettings } from "../../types/system";
 import * as systemApi from "../../api/system";
@@ -83,5 +83,62 @@ describe("SettingsPopover", () => {
     expect(finalPayload.providers.live_reasoning_mode).toBe("off");
     expect(finalPayload.providers.tts_provider).toBe("kokoro_local");
     expect(finalPayload.providers.kokoro_voice_en).toBe("am_michael");
+  });
+
+  it("rolls back optimistic state and shows error when saveSettings rejects", async () => {
+    vi.mocked(systemApi.saveSettings)
+      .mockRejectedValueOnce(new Error("Invalid provider config"))
+      .mockImplementationOnce(async (payload) => structuredClone(payload));
+
+    render(<SettingsPopover />);
+    fireEvent.click(screen.getByRole("button", { name: /settings/i }));
+
+    const liveReasoningSelect = (await screen.findByLabelText(/live reasoning/i)) as HTMLSelectElement;
+    expect(liveReasoningSelect.value).toBe("low");
+
+    fireEvent.change(liveReasoningSelect, { target: { value: "off" } });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Invalid provider config");
+    expect(liveReasoningSelect.value).toBe("low");
+
+    const eqSelect = screen.getByLabelText(/equation rendering/i);
+    fireEvent.change(eqSelect, { target: { value: "svg" } });
+    await waitFor(() => expect(systemApi.saveSettings).toHaveBeenCalledTimes(2));
+
+    const secondPayload = vi.mocked(systemApi.saveSettings).mock.calls[1][0];
+    expect(secondPayload.equation_render_mode).toBe("svg");
+    expect(secondPayload.providers.live_reasoning_mode).toBe("low");
+  });
+
+  it("does not clobber fast edits made before reopen fetchSettings resolves", async () => {
+    let resolveSecondFetch!: (value: AppSettings) => void;
+    vi.mocked(systemApi.fetchSettings)
+      .mockResolvedValueOnce(structuredClone(initialSettings))
+      .mockImplementationOnce(
+        () =>
+          new Promise<AppSettings>((resolve) => {
+            resolveSecondFetch = resolve;
+          }),
+      );
+
+    render(<SettingsPopover />);
+    const trigger = screen.getByRole("button", { name: /settings/i });
+
+    fireEvent.click(trigger);
+    await screen.findByLabelText(/live reasoning/i);
+
+    fireEvent.click(trigger);
+    fireEvent.click(trigger);
+
+    const liveReasoningSelect = screen.getByLabelText(/live reasoning/i) as HTMLSelectElement;
+    fireEvent.change(liveReasoningSelect, { target: { value: "off" } });
+    await waitFor(() => expect(systemApi.saveSettings).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      resolveSecondFetch(structuredClone(initialSettings));
+      await Promise.resolve();
+    });
+    expect(liveReasoningSelect.value).toBe("off");
   });
 });
