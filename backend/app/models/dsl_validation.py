@@ -17,7 +17,9 @@ from app.models.dsl import (
     HighlightAction,
     LeafAction,
     OpenBranchAction,
+    RenderMermaidAction,
     ReplaceSimplifiedAction,
+    ShowFigureAction,
     TutorTurn,
 )
 
@@ -182,6 +184,20 @@ def _validate_leaf_action(
     elif isinstance(action, AnnotateAction):
         if action.target_id not in current_ids:
             errors.append(f"beat {beat_id}: annotate references unknown target_id {action.target_id!r}")
+    elif isinstance(action, RenderMermaidAction):
+        if action.id in current_ids:
+            errors.append(f"beat {beat_id}: duplicate mermaid id {action.id!r}")
+        else:
+            current_ids.add(action.id)
+        if not action.code.strip():
+            errors.append(f"beat {beat_id}: render_mermaid {action.id!r} has empty code")
+    elif isinstance(action, ShowFigureAction):
+        if action.id in current_ids:
+            errors.append(f"beat {beat_id}: duplicate figure id {action.id!r}")
+        else:
+            current_ids.add(action.id)
+        if not action.figure_id.strip():
+            errors.append(f"beat {beat_id}: show_figure {action.id!r} has empty figure_id")
 
 
 def validate_scene_references(

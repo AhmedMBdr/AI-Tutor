@@ -80,6 +80,14 @@ class SessionHandoffMeta(BaseModel):
     created_at: str = Field(default_factory=_utc_now_iso)
 
 
+class FigureRef(BaseModel):
+    diagram_id: str
+    filename: str
+    asset_url: str
+    caption: str = ""
+    page_number: int | None = None
+
+
 class SessionStateSnapshot(BaseModel):
     session_id: str
     lecture_slug: str
@@ -105,6 +113,7 @@ class SessionStateSnapshot(BaseModel):
     active_quiz_item_id: str | None = None
     restored_board_scene: dict[str, Any] | None = None
     objectives: list[ObjectiveSummary] = Field(default_factory=list)
+    lecture_figures: list[FigureRef] = Field(default_factory=list)
 
 
 class CreateSessionRequest(BaseModel):

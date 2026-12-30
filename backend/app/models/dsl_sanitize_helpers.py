@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -7,6 +8,7 @@ from pydantic import BaseModel, ValidationError
 from app.models.dsl import (
     AddNodeAction, AddTableAction, AnnotateAction, Beat,
     ConnectAction, HighlightAction, LeafAction,
+    RenderMermaidAction, ShowFigureAction,
 )
 from app.models.dsl_validation import (
     _FENCE_RE, _STRAY_THINK_TAG_RE, _THINK_BLOCK_RE, _parse_json_resilient,
@@ -15,6 +17,7 @@ from app.models.dsl_validation import (
 
 MAX_BEATS_PER_TURN = 6
 _COORD_KEYS = ("x", "y", "width", "height")
+_MERMAID_FENCE_RE = re.compile(r"^\s*```(?:mermaid)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
 
 _LEAF_MODEL_MAP: dict[str, type[BaseModel]] = {
     "add_node": AddNodeAction,
@@ -22,7 +25,14 @@ _LEAF_MODEL_MAP: dict[str, type[BaseModel]] = {
     "add_table": AddTableAction,
     "highlight": HighlightAction,
     "annotate": AnnotateAction,
+    "render_mermaid": RenderMermaidAction,
+    "show_figure": ShowFigureAction,
 }
+
+
+def _strip_mermaid_fences(raw_code: str) -> str:
+    match = _MERMAID_FENCE_RE.match(raw_code)
+    return (match.group(1) if match else raw_code).strip()
 
 
 def _is_int(value: Any) -> bool:
@@ -98,6 +108,16 @@ def _sanitize_leaf_action(
     action_type = action_dict.get("type")
     if action_type == "add_table":
         _normalize_table_dict(action_dict, beat_id, warnings)
+    elif action_type == "render_mermaid":
+        if isinstance(action_dict.get("id"), str):
+            action_dict["id"] = action_dict["id"].strip()
+        if isinstance(action_dict.get("code"), str):
+            action_dict["code"] = _strip_mermaid_fences(action_dict["code"])
+    elif action_type == "show_figure":
+        if isinstance(action_dict.get("id"), str):
+            action_dict["id"] = action_dict["id"].strip()
+        if isinstance(action_dict.get("figure_id"), str):
+            action_dict["figure_id"] = action_dict["figure_id"].strip()
 
     model_cls = _LEAF_MODEL_MAP.get(str(action_type))
     if model_cls is None:
@@ -110,7 +130,7 @@ def _sanitize_leaf_action(
         warnings.append(f"beat {beat_id}: dropped invalid {action_type!r} action: {exc.errors()[0]['msg']}")
         return None, 1
 
-    if isinstance(action, (AddNodeAction, AddTableAction)):
+    if isinstance(action, (AddNodeAction, AddTableAction, RenderMermaidAction, ShowFigureAction)):
         if action.id in current_ids:
             warnings.append(f"beat {beat_id}: dropped duplicate id {action.id!r}")
             return None, 1

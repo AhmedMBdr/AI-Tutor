@@ -107,14 +107,24 @@ def _format_objective_with_diagrams(
             parts.append(f"### Code & Equations\n{code_block}")
 
     ref_set = {ref.strip() for ref in objective.diagram_refs if ref.strip()}
-    if ref_set:
+    page_set = set(objective.source_pages)
+    if ref_set or page_set:
         matched = [
-            d for d in diagrams if d.diagram_id in ref_set or d.filename in ref_set
+            d
+            for d in diagrams
+            if (d.diagram_id in ref_set or d.filename in ref_set)
+            or (d.page_number is not None and d.page_number in page_set)
         ]
         if matched:
             diag_lines: list[str] = ["### Referenced Diagrams"]
             for diag in matched:
-                line = f"- {diag.diagram_id} ({diag.caption or diag.filename}): {diag.summary.strip()}"
+                label = diag.caption or diag.filename
+                summary = diag.summary.strip()
+                if summary:
+                    line = f"- {diag.diagram_id} ({label}): {summary}"
+                else:
+                    page_note = f", p.{diag.page_number}" if diag.page_number is not None else ""
+                    line = f"- {diag.diagram_id} ({label}{page_note}): Lecture figure available via show_figure."
                 if diag.components:
                     line += f" Components: {', '.join(diag.components)}."
                 if diag.relationships:

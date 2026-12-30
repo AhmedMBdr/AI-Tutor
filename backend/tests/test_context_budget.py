@@ -231,8 +231,8 @@ def test_bilingual_system_prompt_and_utterance_intent_classifier() -> None:
     en_prompt = build_live_system_prompt("en")
     ar_prompt = build_live_system_prompt("ar-EG")
 
-    assert estimate_tokens(en_prompt) <= 730
-    assert estimate_tokens(ar_prompt) <= 730
+    assert estimate_tokens(en_prompt) <= 780
+    assert estimate_tokens(ar_prompt) <= 780
     assert "Egyptian Arabic" in ar_prompt
     assert "English" in ar_prompt
 
@@ -484,5 +484,57 @@ def test_static_prefix_unchanged_when_board_or_pointer_mutates() -> None:
     assert "## Current Board" in report2.messages[-1].content
     assert '[Student is pointing at: "Page Table" (id=pt, kind=table)]' in report2.messages[-1].content
     assert report2.board_tokens <= 300
+
+
+def test_context_budget_lists_page_matched_figures_before_vision_finishes() -> None:
+    obj = ObjectiveChunk(
+        number=1,
+        slug="cpu-datapath",
+        title="CPU Datapath",
+        source_pages=[3],
+        concepts_md="The ALU executes arithmetic operations controlled by the control unit.",
+        diagram_refs=[],
+        visual_sequence=["Show the lecture datapath figure."],
+        quiz_prompt="Which unit computes sums?",
+        quiz_rubric=["ALU"],
+    )
+    diagrams = [
+        DiagramDescription(
+            diagram_id="fig-001",
+            filename="fig-001.png",
+            page_number=3,
+            caption="Single-Cycle Datapath",
+            status="vision_skipped",
+            summary="",
+        ),
+        DiagramDescription(
+            diagram_id="fig-099",
+            filename="fig-099.png",
+            page_number=9,
+            caption="Unrelated Cache",
+            status="vision_skipped",
+            summary="",
+        ),
+    ]
+
+    rendered = _format_objective_with_diagrams(obj, diagrams)
+    assert "### Referenced Diagrams" in rendered
+    assert "fig-001" in rendered
+    assert "fig-099" not in rendered
+
+
+def test_orchestrator_snapshot_includes_lecture_figures(tmp_path: Path) -> None:
+    _, store = _seed_vault(tmp_path)
+    registry = SessionRegistry(store)
+    orch = registry.create_session("os-paging", language="en")
+
+    snap = orch.snapshot()
+    assert len(snap.lecture_figures) == 2
+    fig0 = snap.lecture_figures[0]
+    assert fig0.diagram_id == "diag-01"
+    assert fig0.filename == "page-table-flow.png"
+    assert fig0.asset_url == "/api/lectures/os-paging/assets/page-table-flow.png"
+    assert fig0.caption == "Virtual to Physical Address Translation"
+    assert fig0.page_number == 2
 
 

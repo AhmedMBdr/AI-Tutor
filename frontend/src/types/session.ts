@@ -81,6 +81,14 @@ export interface SessionHandoffMeta {
   created_at: string;
 }
 
+export interface FigureRef {
+  diagram_id: string;
+  filename: string;
+  asset_url: string;
+  caption: string;
+  page_number: number | null;
+}
+
 export interface SessionStateSnapshot {
   session_id: string;
   lecture_slug: string;
@@ -105,6 +113,7 @@ export interface SessionStateSnapshot {
   last_board_filename: string | null;
   restored_board_scene: Record<string, unknown> | null;
   objectives: ObjectiveSummary[];
+  lecture_figures?: FigureRef[];
 }
 
 export type LessonTrackItemKind =

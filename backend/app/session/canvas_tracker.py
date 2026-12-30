@@ -11,10 +11,19 @@ from app.models.dsl import (
     Beat,
     CloseBranchAction,
     OpenBranchAction,
+    RenderMermaidAction,
     ReplaceSimplifiedAction,
+    ShowFigureAction,
     WhiteboardAction,
 )
 from app.models.session import BranchRecord, SessionMode
+
+_ID_CREATING_ACTIONS = (
+    AddNodeAction,
+    AddTableAction,
+    RenderMermaidAction,
+    ShowFigureAction,
+)
 
 
 def apply_actions_to_canvas_ids(
@@ -23,7 +32,7 @@ def apply_actions_to_canvas_ids(
 ) -> None:
     """Update active canvas semantic IDs in-place for non-branch whiteboard actions."""
     for action in actions:
-        if isinstance(action, (AddNodeAction, AddTableAction)):
+        if isinstance(action, _ID_CREATING_ACTIONS):
             if isinstance(active_ids, list):
                 if action.id not in active_ids:
                     active_ids.append(action.id)
@@ -34,7 +43,7 @@ def apply_actions_to_canvas_ids(
                 dict.fromkeys(
                     leaf.id
                     for leaf in action.actions
-                    if isinstance(leaf, (AddNodeAction, AddTableAction))
+                    if isinstance(leaf, _ID_CREATING_ACTIONS)
                 )
             )
             if isinstance(active_ids, list):

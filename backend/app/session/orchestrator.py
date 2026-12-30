@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import logging
 import time
 from typing import Any, Literal
+from urllib.parse import quote
 import uuid
 
 from app.config import SettingsStore
@@ -12,6 +13,7 @@ from app.models.dsl import Beat
 from app.models.session import (
     BranchRecord,
     DialogueTurn,
+    FigureRef,
     HandoffReason,
     InterruptionTrigger,
     PointedContext,
@@ -160,6 +162,17 @@ class SessionOrchestrator:
 
     def snapshot(self) -> SessionStateSnapshot:
         obj = self.current_objective
+        slug_q = quote(self.lecture.index.slug, safe="")
+        lecture_figures = [
+            FigureRef(
+                diagram_id=d.diagram_id,
+                filename=d.filename,
+                asset_url=f"/api/lectures/{slug_q}/assets/{quote(d.filename, safe='')}",
+                caption=d.caption,
+                page_number=d.page_number,
+            )
+            for d in self.lecture.diagrams
+        ]
         return SessionStateSnapshot(
             session_id=self.session_id,
             lecture_slug=self.lecture.index.slug,
@@ -185,6 +198,7 @@ class SessionOrchestrator:
             active_quiz_item_id=(q.item_id if self.mode == "quiz" and (q := self.quiz_manager.current_item()) else None),
             restored_board_scene=self.restored_board_scene,
             objectives=list(self.lecture.index.objectives),
+            lecture_figures=lecture_figures,
         )
 
     def sync_board_summary(self, board_summary: str) -> None:

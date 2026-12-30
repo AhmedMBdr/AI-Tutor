@@ -10,7 +10,9 @@ import type {
   HighlightStyle,
   NodeKind,
   OpenBranchAction,
+  RenderMermaidAction,
   ReplaceSimplifiedAction,
+  ShowFigureAction,
   TutorTurn,
   ZoneName,
 } from "./dsl";
@@ -54,6 +56,22 @@ describe("DSL contract with backend tutorTurn.schema.json", () => {
       text: "Note",
     } satisfies Required<AnnotateAction>;
 
+    const renderMermaid = {
+      type: "render_mermaid",
+      id: "m1",
+      code: "graph TD\nA-->B",
+      label: null,
+      zone: "center",
+    } satisfies Required<RenderMermaidAction>;
+
+    const showFigure = {
+      type: "show_figure",
+      id: "f1",
+      figure_id: "fig-001",
+      label: null,
+      zone: "center",
+    } satisfies Required<ShowFigureAction>;
+
     const replaceSimplified = {
       type: "replace_simplified",
       actions: [addNode],
@@ -86,6 +104,8 @@ describe("DSL contract with backend tutorTurn.schema.json", () => {
       AddTableAction: addTable,
       HighlightAction: highlight,
       AnnotateAction: annotate,
+      RenderMermaidAction: renderMermaid,
+      ShowFigureAction: showFigure,
       ReplaceSimplifiedAction: replaceSimplified,
       OpenBranchAction: openBranch,
       CloseBranchAction: closeBranch,
