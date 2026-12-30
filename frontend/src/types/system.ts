@@ -88,3 +88,16 @@ export interface HealthResponse {
   active_providers: ActiveProvidersSummary;
   equation_render_mode?: EquationRenderMode;
 }
+
+export interface LlamaActionResponse {
+  state:
+    | "started"
+    | "already_running_managed"
+    | "already_running_external"
+    | "stopped"
+    | "not_running";
+  pid: number | null;
+  url: string;
+  models: string[];
+  detail: string;
+}

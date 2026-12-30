@@ -1,4 +1,4 @@
-import type { AppSettings, HealthResponse } from "../types/system";
+import type { AppSettings, HealthResponse, LlamaActionResponse } from "../types/system";
 
 async function readErrorDetail(res: Response, fallback: string): Promise<string> {
   try {
@@ -38,4 +38,20 @@ export async function saveSettings(payload: AppSettings): Promise<AppSettings> {
     throw new Error(await readErrorDetail(res, "Failed to save settings"));
   }
   return (await res.json()) as AppSettings;
+}
+
+export async function startLlamaServer(): Promise<LlamaActionResponse> {
+  const res = await fetch("/api/llama/start", { method: "POST" });
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, "Failed to start llama-server"));
+  }
+  return (await res.json()) as LlamaActionResponse;
+}
+
+export async function stopLlamaServer(): Promise<LlamaActionResponse> {
+  const res = await fetch("/api/llama/stop", { method: "POST" });
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, "Failed to stop llama-server"));
+  }
+  return (await res.json()) as LlamaActionResponse;
 }
