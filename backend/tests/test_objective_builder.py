@@ -625,3 +625,88 @@ async def test_build_objectives_defaults_omitted_prerequisites_in_outline_and_pa
     assert objectives[0].prerequisites == []
     assert objectives[0].code_and_equations == []
     assert objectives[0].diagram_refs == []
+
+
+def test_extract_json_object_repairs_missing_commas_and_unescaped_quotes() -> None:
+    from app.prep.text_utils import _extract_json_object
+
+    missing_comma_json = (
+        '{\n'
+        '  "title": "OS Services"\n'
+        '  "concepts_md": "The OS runs \\"ls\\" via fork."\n'
+        '  "teaching_steps": [\n'
+        '    {"goal": "g1", "draw": "d1", "say": "s1"}\n'
+        '    {"goal": "g2", "draw": "d2", "say": "s2"}\n'
+        '  ]\n'
+        '  "source_pages": [1, 2]\n'
+        '}'
+    )
+    parsed = _extract_json_object(missing_comma_json)
+    assert parsed["title"] == "OS Services"
+    assert len(parsed["teaching_steps"]) == 2
+    assert parsed["source_pages"] == [1, 2]
+
+    unescaped_quote_json = (
+        '{\n'
+        '  "title": "System Calls",\n'
+        '  "worked_example": "The shell runs "ls -l" via fork and exec."\n'
+        '}'
+    )
+    parsed_quotes = _extract_json_object(unescaped_quote_json)
+    assert parsed_quotes["title"] == "System Calls"
+    assert '"ls -l"' in parsed_quotes["worked_example"]
+
+
+@pytest.mark.asyncio
+async def test_complete_structured_bumps_max_tokens_on_truncated_json_retry() -> None:
+    from app.prep.objective_builder import LessonOutline
+    from app.prep.structured_llm import complete_structured
+    from app.providers.base import ChatMessage
+
+    class _TruncatingLLM(LLMProvider):
+        def __init__(self) -> None:
+            self.calls: list[LLMRequest] = []
+
+        @property
+        def provider_id(self) -> str:
+            return "openai_compatible"
+
+        async def complete(self, request: LLMRequest, cancel_event=None) -> LLMResponse:
+            self.calls.append(request)
+            if len(self.calls) == 1:
+                return LLMResponse(
+                    text='{"objectives": [{"title": "OS Services", "goal": "Explain',
+                    completion_tokens=request.max_tokens,
+                    had_think_leak=False,
+                    model="stub",
+                )
+            return LLMResponse(
+                text=json.dumps(
+                    {
+                        "objectives": [
+                            {"title": "OS Services", "goal": "Explain OS services.", "parts": [1]}
+                        ]
+                    }
+                ),
+                completion_tokens=80,
+                had_think_leak=False,
+                model="stub",
+            )
+
+        async def stream(self, request: LLMRequest, cancel_event=None):
+            yield  # pragma: no cover
+
+    llm = _TruncatingLLM()
+    outline = await complete_structured(
+        llm,
+        [ChatMessage(role="user", content="outline")],
+        max_tokens=1600,
+        schema_name="lesson_outline",
+        model_cls=LessonOutline,
+        context_label="W-ch02",
+        pass_name="outline",
+    )
+    assert len(outline.objectives) == 1
+    assert len(llm.calls) == 2
+    assert llm.calls[0].max_tokens == 1600
+    assert llm.calls[1].max_tokens == 2624

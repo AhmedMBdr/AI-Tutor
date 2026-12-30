@@ -97,8 +97,17 @@ async def complete_structured(
         try:
             data = _extract_json_object(resp.text)
             return model_cls.model_validate(data)
-        except (ValueError, ValidationError) as exc:
+        except ValidationError as exc:
             last_err = exc
+        except ValueError as exc:
+            last_err = exc
+            if resp.had_think_leak or (
+                resp.completion_tokens and resp.completion_tokens >= effective_max_tokens - 16
+            ):
+                effective_max_tokens = min(
+                    effective_max_tokens + THINK_LEAK_RETRY_BONUS,
+                    max(THINK_LEAK_RETRY_MAX_TOKENS, effective_max_tokens),
+                )
 
     raise ProviderUnavailableError(
         f"LLM failed to produce valid {pass_name} JSON for '{context_label}': {last_err}"

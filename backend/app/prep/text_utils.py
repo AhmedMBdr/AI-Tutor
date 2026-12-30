@@ -21,6 +21,91 @@ def strip_think_blocks(text: str) -> str:
     return cleaned
 
 
+def _repair_missing_commas(text: str) -> str:
+    """Insert missing commas between newline-separated JSON members/elements outside strings."""
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        out.append(ch)
+        just_closed_string = False
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+                just_closed_string = True
+            if not just_closed_string:
+                i += 1
+                continue
+        elif ch == '"':
+            in_string = True
+            i += 1
+            continue
+        if just_closed_string or ch in "}]0123456789eElL":
+            if ch in "eElL":
+                tail = "".join(out[-5:])
+                if not (tail.endswith("true") or tail.endswith("false") or tail.endswith("null")):
+                    i += 1
+                    continue
+            j = i + 1
+            saw_newline = False
+            while j < n and text[j] in " \t\r\n":
+                if text[j] in "\r\n":
+                    saw_newline = True
+                j += 1
+            if saw_newline and j < n and text[j] in '"{[':
+                out.append(",")
+        i += 1
+    return "".join(out)
+
+
+def _repair_unescaped_quotes(text: str) -> str:
+    """Escape interior double quotes inside JSON string values when not followed by a JSON delimiter."""
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if in_string:
+            if escaped:
+                out.append(ch)
+                escaped = False
+                i += 1
+                continue
+            if ch == "\\":
+                out.append(ch)
+                escaped = True
+                i += 1
+                continue
+            if ch == '"':
+                j = i + 1
+                while j < n and text[j] in " \t\r\n":
+                    j += 1
+                if j >= n or text[j] in ",}]:":
+                    in_string = False
+                    out.append(ch)
+                else:
+                    out.append('\\"')
+                i += 1
+                continue
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _extract_json_object(text: str) -> dict[str, Any]:
     cleaned = strip_think_blocks(text)
     try:
@@ -41,9 +126,17 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     if candidate is None:
         raise ValueError("Response did not contain a valid JSON object")
 
+    base_repaired = _INVALID_ESCAPE_RE.sub(r"\\\\", _strip_trailing_commas(candidate))
+    missing_comma_repaired = _repair_missing_commas(base_repaired)
+    quote_repaired = _repair_unescaped_quotes(base_repaired)
+    full_repaired = _repair_missing_commas(quote_repaired)
+
     for attempt_text in (
         candidate,
-        _INVALID_ESCAPE_RE.sub(r"\\\\", _strip_trailing_commas(candidate)),
+        base_repaired,
+        missing_comma_repaired,
+        quote_repaired,
+        full_repaired,
     ):
         try:
             parsed = json.loads(attempt_text, strict=False)
