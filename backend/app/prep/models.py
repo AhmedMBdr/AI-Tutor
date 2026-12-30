@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-OcrModeChoice = Literal["standard", "scanned_arabic"]
+OcrModeChoice = Literal["standard", "scanned_arabic", "force_ocr"]
 ExamModeChoice = Literal["auto", "style_only"]
 ExamAlignMode = Literal["auto", "style_only", "ignore"]
 VisionModeChoice = Literal[
@@ -36,6 +36,9 @@ class ExtractionResult(BaseModel):
     ocr_engine_used: str = ""
     worker_pid: int | None = None
     peak_rss_mb: float | None = None
+    dropped_diagram_count: int = 0
+    extract_ms: float | None = None
+    figure_filter_ms: float | None = None
 
 
 class PrepJobStatus(BaseModel):
