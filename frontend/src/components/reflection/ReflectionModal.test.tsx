@@ -13,6 +13,14 @@ interface MockSessionState {
   snapshot: SessionStateSnapshot | null;
   wsConnected: boolean;
   equationMode: EquationRenderMode;
+  quiz: unknown;
+  activeBranchTitle: string | null;
+  lastHandoff: { handoff_filename: string } | null;
+  lastError: string | null;
+  clearLastError: () => void;
+  advanceToNextObjective: () => void;
+  returnFromBranch: () => void;
+  startQuiz: () => void;
   startObjective: (idx?: number) => void;
   switchLanguageAndResume: (targetLang?: SessionLanguage) => Promise<void>;
   endSession: () => Promise<EndedSessionInfo | null>;
@@ -29,6 +37,14 @@ const {
     snapshot: null as SessionStateSnapshot | null,
     wsConnected: true,
     equationMode: "unicode" as EquationRenderMode,
+    quiz: null as unknown,
+    activeBranchTitle: null as string | null,
+    lastHandoff: null as { handoff_filename: string } | null,
+    lastError: null as string | null,
+    clearLastError: vi.fn<() => void>(),
+    advanceToNextObjective: vi.fn<() => void>(),
+    returnFromBranch: vi.fn<() => void>(),
+    startQuiz: vi.fn<() => void>(),
     startObjective: vi.fn<(idx?: number) => void>(),
     switchLanguageAndResume: vi.fn<(targetLang?: SessionLanguage) => Promise<void>>(),
     endSession: vi.fn<() => Promise<EndedSessionInfo | null>>(),
@@ -47,6 +63,7 @@ vi.mock("../../state/sessionStore", () => ({
 
 import { useReflectionStore } from "../../state/reflectionStore";
 import { TutorHeaderBar } from "../tutor/TutorHeaderBar";
+import { TutorModeBanners } from "../tutor/TutorModeBanners";
 import { ReflectionModal } from "./ReflectionModal";
 
 const sampleEndedInfo: EndedSessionInfo = {
@@ -147,8 +164,8 @@ describe("ReflectionModal & reflectionStore", () => {
   });
 
   afterEach(() => {
-    useReflectionStore.getState().dismiss();
     vi.restoreAllMocks();
+    useReflectionStore.getState().dismiss();
   });
 
   it("test_renders_loading_then_summary_collapsible_profile_and_quick_pick_feedback", async () => {
@@ -375,5 +392,75 @@ describe("ReflectionModal & reflectionStore", () => {
       expect(mockSessionState.endSession).toHaveBeenCalledTimes(1);
       expect(startReflectionSpy).toHaveBeenCalledWith(sampleEndedInfo);
     });
+  });
+
+  it("test_finish_session_banner_triggers_reflection", async () => {
+    const startReflectionSpy = vi
+      .spyOn(useReflectionStore.getState(), "startReflection")
+      .mockResolvedValue();
+    mockSessionState.snapshot = makeSnapshot({
+      mode: "objective_complete",
+      current_objective_index: 1,
+      current_objective_number: 2,
+      total_objectives: 2,
+      completed_objective_numbers: [1, 2],
+    });
+    mockSessionState.quiz = null;
+    mockSessionState.activeBranchTitle = null;
+    mockSessionState.endSession.mockResolvedValue(sampleEndedInfo);
+
+    render(
+      <TutorModeBanners
+        onBackToLauncher={vi.fn<() => Promise<void>>().mockResolvedValue()}
+        onResume={vi.fn<() => Promise<void>>().mockResolvedValue()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /finish session/i }));
+
+    await waitFor(() => {
+      expect(mockSessionState.endSession).toHaveBeenCalledTimes(1);
+      expect(startReflectionSpy).toHaveBeenCalledWith(sampleEndedInfo);
+    });
+  });
+
+  it("test_on_close_called_on_dismiss_and_successful_submit_but_not_on_submit_error", async () => {
+    const onClose = vi.fn<() => void>();
+    mockReflectSession.mockResolvedValue(makeReflectResponse());
+    mockSubmitReflectionFeedback
+      .mockRejectedValueOnce(new Error("Save failed"))
+      .mockResolvedValueOnce({
+        profile_updated: true,
+        profile_token_count: 195,
+        profile_changes: ["Saved"],
+      });
+
+    render(<ReflectionModal onClose={onClose} />);
+
+    // 1. Skip & Close invokes onClose.
+    await act(async () => {
+      await useReflectionStore.getState().startReflection(sampleEndedInfo);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /skip & close/i }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // 2. Failed Save Feedback & Close must NOT invoke onClose; retry success DOES invoke onClose.
+    await act(async () => {
+      await useReflectionStore.getState().startReflection(sampleEndedInfo);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "More examples" }));
+    fireEvent.click(screen.getByRole("button", { name: /save feedback & close/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/save failed/i);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /save feedback & close/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });

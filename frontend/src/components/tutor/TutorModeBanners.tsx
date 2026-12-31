@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { endSessionWithReflection } from "../../state/reflectionStore";
 import { useSessionStore } from "../../state/sessionStore";
 import type { SessionLanguage } from "../../types/session";
 
@@ -27,6 +28,7 @@ export function TutorModeBanners({ onBackToLauncher, onResume }: TutorModeBanner
 
   const clearLastError = useSessionStore((s) => s.clearLastError);
   const advanceToNextObjective = useSessionStore((s) => s.advanceToNextObjective);
+  const endSession = useSessionStore((s) => s.endSession);
   const returnFromBranch = useSessionStore((s) => s.returnFromBranch);
   const startQuiz = useSessionStore((s) => s.startQuiz);
 
@@ -103,7 +105,11 @@ export function TutorModeBanners({ onBackToLauncher, onResume }: TutorModeBanner
             </button>
             <button
               type="button"
-              onClick={advanceToNextObjective}
+              onClick={() =>
+                hasNextObjective
+                  ? advanceToNextObjective()
+                  : endSessionWithReflection(endSession)
+              }
               style={{
                 height: "22px",
                 padding: "0 10px",

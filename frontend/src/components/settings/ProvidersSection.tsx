@@ -26,23 +26,14 @@ const ROW_BETWEEN = { display: "flex", justifyContent: "space-between", alignIte
 function SegmentedToggle<T extends string>({
   label, value, options, onChange,
 }: {
-  label: string;
-  value: T;
-  options: readonly { value: T; label: string }[];
-  onChange: (value: T) => void;
+  label: string; value: T; options: readonly { value: T; label: string }[]; onChange: (value: T) => void;
 }): JSX.Element {
   return (
     <div style={fieldStyle}>
       <span>{label}</span>
       <div role="group" aria-label={label} style={segmentedTrackStyle}>
         {options.map((opt) => (
-          <button
-            key={opt.value}
-            type="button"
-            aria-pressed={value === opt.value}
-            style={segmentedBtnStyle(value === opt.value)}
-            onClick={() => onChange(opt.value)}
-          >
+          <button key={opt.value} type="button" aria-pressed={value === opt.value} style={segmentedBtnStyle(value === opt.value)} onClick={() => onChange(opt.value)}>
             {opt.label}
           </button>
         ))}
@@ -54,18 +45,13 @@ function SegmentedToggle<T extends string>({
 function SelectRow({
   label, value, options, onChange,
 }: {
-  label: string;
-  value: string;
-  options: readonly string[];
-  onChange: (value: string) => void;
+  label: string; value: string; options: readonly string[]; onChange: (value: string) => void;
 }): JSX.Element {
   return (
     <label style={fieldStyle}>
       <span>{label}</span>
       <select aria-label={label} style={inputStyle} value={value} onChange={(e) => onChange(e.target.value)}>
-        {options.map((opt) => (
-          <option key={opt} value={opt}>{opt}</option>
-        ))}
+        {options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
       </select>
     </label>
   );
@@ -78,6 +64,7 @@ export function ProvidersSection({
   const p = settings.providers;
   const sttEn = health?.stt?.en;
   const sttAr = health?.stt?.["ar-EG"];
+  const kokoroHealth = health?.tts?.kokoro_local;
   const needsRemoteKeys =
     p.llm_provider === "openai_compatible" ||
     p.vision_provider !== "local_llama_vision" ||
@@ -122,6 +109,14 @@ export function ProvidersSection({
             <input aria-label="LLM Model" style={inputStyle} placeholder="Model name" value={p.llm_model} onChange={(e) => onDraftProvider("llm_model", e.target.value)} />
             <input aria-label="LLM API Key" type="password" style={inputStyle} placeholder="API Key" value={p.llm_api_key} onChange={(e) => onDraftProvider("llm_api_key", e.target.value)} />
           </div>
+          <label style={fieldStyle}>
+            <span>LLM Context Size</span>
+            <input
+              type="number" aria-label="LLM Context Size" min={2048} max={262144} step={1024} style={inputStyle}
+              value={p.llm_ctx_size ?? 16384}
+              onChange={(e) => { const n = Number.parseInt(e.target.value, 10); if (Number.isFinite(n)) onDraftProvider("llm_ctx_size", n); }}
+            />
+          </label>
         </div>
       )}
 
@@ -207,7 +202,16 @@ export function ProvidersSection({
         </div>
       )}
       {p.tts_provider === "kokoro_local" && (
-        <SelectRow label="Kokoro Voice (EN)" value={p.kokoro_voice_en ?? "af_heart"} options={KOKORO_EN_VOICES} onChange={(v) => onImmediateProvider("kokoro_voice_en", v)} />
+        <div style={STACK_6}>
+          <SelectRow label="Kokoro Voice (EN)" value={p.kokoro_voice_en ?? "af_heart"} options={KOKORO_EN_VOICES} onChange={(v) => onImmediateProvider("kokoro_voice_en", v)} />
+          <div style={ROW_BETWEEN}>
+            <span style={{ color: "var(--text-secondary)" }}>Kokoro-82M INT8 (EN)</span>
+            <span data-testid="tts-kokoro-badge" style={badgeStyle(kokoroHealth?.status === "ready" ? "ok" : "warn")}>
+              {kokoroHealth?.status === "ready" ? "Ready" : "Not Downloaded"}
+            </span>
+          </div>
+          {kokoroHealth?.detail && <span style={hintTextStyle}>{kokoroHealth.detail}</span>}
+        </div>
       )}
       {p.tts_provider === "piper_local" && (
         <span style={hintTextStyle}>EN: {p.piper_voice_en} · ar-EG: {p.piper_voice_ar}</span>

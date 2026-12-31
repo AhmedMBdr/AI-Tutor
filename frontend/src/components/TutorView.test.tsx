@@ -1388,4 +1388,119 @@ describe("TutorView, LessonSidebar, Handoff Launcher & App integration", () => {
     expect(screen.getByTestId("quiz-panel")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /submit drawing/i })).toBeInTheDocument();
   });
+
+  it("dismissing_reflection_modal_returns_to_lesson_launcher", async () => {
+    const activeSnapshot = makeSnapshot({
+      session_id: "sess-reflect-1",
+      mode: "objective_complete",
+      current_objective_index: 1,
+      current_objective_number: 2,
+      total_objectives: 2,
+      completed_objective_numbers: [1, 2],
+    });
+    const reflectResponse = {
+      session_id: "sess-reflect-1",
+      skipped_llm: false,
+      degraded: false,
+      warning: null,
+      handoff_filename: "2026-12-30-vm-obj2.md",
+      study_summary_md: "Wrapped up paging.",
+      profile_updated: false,
+      profile_token_count: 100,
+      profile_changes: [],
+      feedback_questions: [
+        {
+          question_id: "q1",
+          prompt: "Pacing ok?",
+          choices: ["Yes", "Faster"],
+          reason: "",
+        },
+      ],
+      summary: {
+        session_id: "sess-reflect-1",
+        session_chain_ids: ["sess-reflect-1"],
+        lecture_slug: "virtual-memory-basics",
+        lecture_title: "Virtual Memory Basics",
+        language: "en",
+        duration_s: 120,
+        total_interruptions: 0,
+        triggers: {},
+        branches: [],
+        completed_objectives: [1, 2],
+        total_objectives: 2,
+        quiz: {
+          total_attempts: 0,
+          passed_count: 0,
+          failed_count: 0,
+          teaching_style_failures: 0,
+          total_hints: 0,
+          by_source: {},
+          exam_slugs: [],
+          answering_style_notes: [],
+        },
+        ambiguity_signals: [],
+        is_empty_session: false,
+      },
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/sessions" && method === "POST") {
+        return Promise.resolve(jsonResponse(activeSnapshot));
+      }
+      if (url === "/api/sessions/sess-reflect-1/reflect" && method === "POST") {
+        return Promise.resolve(jsonResponse(reflectResponse));
+      }
+      if (url === "/api/sessions" && method === "GET") {
+        return Promise.resolve(jsonResponse([sampleHandoff]));
+      }
+      if (url === "/api/lectures" && method === "GET") {
+        return Promise.resolve(jsonResponse([sampleLecture]));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${method} ${url}`));
+    });
+
+    usePrepStore.setState({
+      activeView: "whiteboard",
+      activeLesson: {
+        slug: "virtual-memory-basics",
+        title: "Virtual Memory Basics",
+        language: "en",
+      },
+    });
+
+    render(<TutorView />);
+
+    await waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    });
+    const ws = FakeWebSocket.instances[0]!;
+
+    await act(async () => {
+      ws.triggerOpen();
+      ws.receive({ type: "SESSION_STATE", snapshot: activeSnapshot });
+      await flushAsync();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /end session/i }));
+
+    await act(async () => {
+      ws.receive({
+        type: "HANDOFF_WRITTEN",
+        handoff: {
+          ...sampleHandoff,
+          session_id: "sess-reflect-1",
+          handoff_filename: "2026-12-30-vm-obj2.md",
+        },
+      });
+      await flushAsync(12);
+    });
+
+    const skipBtn = await screen.findByRole("button", { name: /skip & close/i });
+    fireEvent.click(skipBtn);
+
+    expect(await screen.findByTestId("tutor-launcher")).toBeInTheDocument();
+    expect(screen.queryByTestId("session-ended-banner")).toBeNull();
+  });
 });

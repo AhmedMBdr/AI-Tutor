@@ -1,9 +1,10 @@
-import { useEffect, useState, type JSX } from "react";
+import { useCallback, useEffect, useRef, useState, type JSX } from "react";
+import { RefreshCw } from "lucide-react";
 import {
   loadAudioSettings, saveAudioSettings, subscribeAudioSettings, type AudioVadSettings,
 } from "../../audio/audioSettings";
 import {
-  badgeStyle, fieldStyle, hintTextStyle, inputStyle, sectionCardStyle, sectionHeaderStyle,
+  actionBtnStyle, badgeStyle, fieldStyle, hintTextStyle, inputStyle, sectionCardStyle, sectionHeaderStyle,
 } from "./settingsStyles";
 
 interface MicOption {
@@ -20,21 +21,22 @@ export function AudioVadSection(): JSX.Element {
   const [audio, setAudio] = useState<AudioVadSettings>(() => loadAudioSettings());
   const [mics, setMics] = useState<MicOption[]>([]);
   const [deviceNote, setDeviceNote] = useState("");
+  const mountedRef = useRef(true);
+  const enumSeqRef = useRef(0);
 
   useEffect(() => subscribeAudioSettings(setAudio), []);
 
-  useEffect(() => {
-    let active = true;
+  const refreshDevices = useCallback(() => {
     const enumerate = navigator.mediaDevices?.enumerateDevices;
     if (typeof enumerate !== "function") {
       setDeviceNote("Microphone enumeration unavailable — using system default.");
       return;
     }
-
+    const seq = ++enumSeqRef.current;
     Promise.resolve()
       .then(() => navigator.mediaDevices.enumerateDevices())
       .then((devices) => {
-        if (!active) return;
+        if (!mountedRef.current || seq !== enumSeqRef.current) return;
         const inputs = devices
           .filter((d) => d.kind === "audioinput" && d.deviceId)
           .map((d, idx) => ({
@@ -45,13 +47,17 @@ export function AudioVadSection(): JSX.Element {
         setDeviceNote(inputs.length === 0 ? "No extra microphones detected — using system default." : "");
       })
       .catch(() => {
-        if (!active) return;
+        if (!mountedRef.current || seq !== enumSeqRef.current) return;
         setMics([]);
         setDeviceNote("Microphone permission denied or unavailable — using system default.");
       });
-
-    return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    refreshDevices();
+    return () => { mountedRef.current = false; };
+  }, [refreshDevices]);
 
   const hasSelectedMic = !audio.micDeviceId || mics.some((m) => m.deviceId === audio.micDeviceId);
 
@@ -62,9 +68,20 @@ export function AudioVadSection(): JSX.Element {
         <span style={badgeStyle("neutral")}>Browser Local</span>
       </div>
 
-      <label style={fieldStyle}>
-        <span>Microphone</span>
+      <div style={fieldStyle}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <label htmlFor="settings-mic-select">Microphone</label>
+          <button
+            type="button"
+            onClick={refreshDevices}
+            style={{ ...actionBtnStyle, height: "22px", padding: "0 7px", fontSize: "11px" }}
+          >
+            <RefreshCw size={11} />
+            Refresh Devices
+          </button>
+        </div>
         <select
+          id="settings-mic-select"
           aria-label="Microphone"
           style={inputStyle}
           value={audio.micDeviceId}
@@ -78,7 +95,7 @@ export function AudioVadSection(): JSX.Element {
             <option key={mic.deviceId} value={mic.deviceId}>{mic.label}</option>
           ))}
         </select>
-      </label>
+      </div>
       {deviceNote && <span style={hintTextStyle}>{deviceNote}</span>}
 
       <label style={fieldStyle}>

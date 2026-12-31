@@ -1172,3 +1172,85 @@ def test_submit_quiz_rejects_mismatched_current_item_id(tmp_path: Path) -> None:
                 assert err["recoverable"] is True
     finally:
         app.dependency_overrides.clear()
+
+
+def test_ws_multi_exam_quiz_telemetry_attributes_item_source_exam_slug(
+    tmp_path: Path,
+) -> None:
+    multi_items = [
+        QuizItem(
+            item_id="obj-01-q1",
+            format="mcq",
+            source="exam_matched",
+            exam_question_id="Q7",
+            source_exam_slug="exam-b",
+            prompt="How many offset bits are required for a 4KB page?",
+            options=[
+                ExamOption(label="A", text="10 bits"),
+                ExamOption(label="B", text="12 bits"),
+            ],
+            correct_answer="B",
+            rubric=["4KB = 2^12 bytes"],
+        )
+    ]
+    vault, store = _seed_quiz_vault(tmp_path, with_alignment=False)
+    alignment = LectureExamAlignment(
+        exam_slug="exam-a",
+        exam_title="Exam A",
+        exam_slugs=["exam-a", "exam-b"],
+        exam_titles=["Exam A", "Exam B"],
+        alignment_mode="matched_questions",
+        matched_question_ids=["Q7"],
+        objective_quizzes={1: multi_items},
+        updated_at="2026-12-30T10:00:00Z",
+    )
+    ExamVaultStore(vault).write_lecture_exam_alignment("os-paging", alignment)
+
+    hint_reply = (
+        '{"topic":"Paging","beats":[{"beat_id":"h1","speech_text":"Recall 4KB = 4096 bytes.",'
+        '"actions":[{"type":"add_node","id":"hint1","kind":"note","label":"4KB = 2^12"}]}]}'
+    )
+    llm = _FakeLLM(streams=[[hint_reply]])
+    tts = _FakeTTS()
+    stt = _FakeSTT(["unused"])
+    vision = _FakeVision(available=True)
+    session_registry = SessionRegistry(store)
+    providers = _FakeProviders(llm, tts, stt, vision)
+
+    app.dependency_overrides[get_session_registry] = lambda: session_registry
+    app.dependency_overrides[get_ws_provider_registry] = lambda: providers
+    try:
+        with TestClient(app) as client:
+            session_id = client.post(
+                "/api/sessions", json={"lecture_slug": "os-paging", "language": "en"}
+            ).json()["session_id"]
+
+            with client.websocket_connect(f"/ws/session/{session_id}") as ws:
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+                ws.send_json({"type": "START_QUIZ"})
+                assert ws.receive_json()["type"] == "QUIZ_STARTED"
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+
+                # 1. Ask a quiz hint question -> should log exam_slug == "exam-b".
+                ws.send_json({"type": "USER_TEXT", "text": "Can you give me a hint?"})
+                _receive_until(ws, "TURN_DONE")
+                assert ws.receive_json()["type"] == "SESSION_STATE"
+
+                # 2. Submit answer -> should log exam_slug == "exam-b".
+                ws.send_json(
+                    {"type": "SUBMIT_QUIZ", "item_id": "obj-01-q1", "selected_option": "B"}
+                )
+                res = ws.receive_json()
+                assert res["type"] == "QUIZ_RESULT"
+                assert res["passed"] is True
+                assert ws.receive_json()["type"] == "QUIZ_FEEDBACK_AUDIO"
+
+            events = _read_telemetry(vault, session_id)
+            hint_events = [ev for ev in events if ev.get("event") == "quiz_hint"]
+            attempt_events = [ev for ev in events if ev.get("event") == "quiz_attempt"]
+            assert len(hint_events) == 1
+            assert hint_events[0]["exam_slug"] == "exam-b"
+            assert len(attempt_events) == 1
+            assert attempt_events[0]["exam_slug"] == "exam-b"
+    finally:
+        app.dependency_overrides.clear()

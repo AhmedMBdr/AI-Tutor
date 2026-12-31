@@ -1,7 +1,11 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { useReflectionStore } from "../../state/reflectionStore";
 import { FeedbackQuestionCard } from "./FeedbackQuestionCard";
+
+export interface ReflectionModalProps {
+  onClose?: () => void;
+}
 
 const MAX_PROFILE_TOKENS = 400;
 
@@ -42,7 +46,7 @@ const BTN_NEUTRAL: CSSProperties = {
   backgroundColor: "var(--bg-elevated)", color: "var(--text-primary)",
 };
 
-export function ReflectionModal() {
+export function ReflectionModal({ onClose }: ReflectionModalProps = {}) {
   const open = useReflectionStore((s) => s.open);
   const loading = useReflectionStore((s) => s.loading);
   const submittingFeedback = useReflectionStore((s) => s.submittingFeedback);
@@ -55,6 +59,16 @@ export function ReflectionModal() {
   const dismiss = useReflectionStore((s) => s.dismiss);
   const [profileExpanded, setProfileExpanded] = useState(false);
 
+  const handleClose = useCallback(() => {
+    dismiss();
+    onClose?.();
+  }, [dismiss, onClose]);
+
+  const handleSubmitFeedback = useCallback(async () => {
+    const closed = await submitFeedback();
+    if (closed) onClose?.();
+  }, [submitFeedback, onClose]);
+
   useEffect(() => {
     setProfileExpanded(false);
   }, [result?.session_id, open]);
@@ -62,11 +76,11 @@ export function ReflectionModal() {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") dismiss();
+      if (e.key === "Escape") handleClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, dismiss]);
+  }, [open, handleClose]);
 
   if (!open) return null;
 
@@ -91,7 +105,7 @@ export function ReflectionModal() {
           <button
             type="button"
             aria-label="Close reflection modal"
-            onClick={dismiss}
+            onClick={handleClose}
             style={{ background: "transparent", border: "none", color: "var(--text-secondary)", cursor: "pointer", padding: "4px", display: "inline-flex" }}
           >
             <X size={16} />
@@ -187,25 +201,25 @@ export function ReflectionModal() {
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "4px" }}>
           {loading ? (
-            <button type="button" onClick={dismiss} style={BTN_NEUTRAL}>
+            <button type="button" onClick={handleClose} style={BTN_NEUTRAL}>
               Close Without Waiting
             </button>
           ) : result && questions.length > 0 ? (
             <>
-              <button type="button" disabled={submittingFeedback} onClick={dismiss} style={{ ...BTN_NEUTRAL, color: "var(--text-secondary)" }}>
+              <button type="button" disabled={submittingFeedback} onClick={handleClose} style={{ ...BTN_NEUTRAL, color: "var(--text-secondary)" }}>
                 Skip & Close
               </button>
               <button
                 type="button"
                 disabled={submittingFeedback || !hasAnyAnswer}
-                onClick={() => void submitFeedback()}
+                onClick={() => void handleSubmitFeedback()}
                 style={{ ...BTN_BASE, border: "none", backgroundColor: "var(--accent-main)", color: "#FFFFFF", opacity: submittingFeedback || !hasAnyAnswer ? 0.55 : 1 }}
               >
                 {submittingFeedback ? "Saving..." : "Save Feedback & Close"}
               </button>
             </>
           ) : (
-            <button type="button" onClick={dismiss} style={BTN_NEUTRAL}>
+            <button type="button" onClick={handleClose} style={BTN_NEUTRAL}>
               Close
             </button>
           )}

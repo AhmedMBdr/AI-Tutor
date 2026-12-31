@@ -21,7 +21,7 @@ export interface ReflectionStoreState {
   startReflection: (info: EndedSessionInfo) => Promise<void>;
   setAnswerChoice: (questionId: string, choice: string) => void;
   setAnswerFreeText: (questionId: string, text: string) => void;
-  submitFeedback: () => Promise<void>;
+  submitFeedback: () => Promise<boolean>;
   dismiss: () => void;
 }
 
@@ -76,7 +76,7 @@ export const useReflectionStore = create<ReflectionStoreState>((set, get) => ({
 
   submitFeedback: async () => {
     const { result, answers, submittingFeedback } = get();
-    if (!result || submittingFeedback) return;
+    if (!result || submittingFeedback) return false;
 
     const payloadAnswers: ReflectionFeedbackAnswer[] = result.feedback_questions
       .map((q) => {
@@ -92,22 +92,24 @@ export const useReflectionStore = create<ReflectionStoreState>((set, get) => ({
 
     if (payloadAnswers.length === 0) {
       get().dismiss();
-      return;
+      return true;
     }
 
     const token = activeRequestToken;
     set({ submittingFeedback: true, error: null });
     try {
       await submitReflectionFeedback(result.session_id, { answers: payloadAnswers });
-      if (token !== activeRequestToken) return;
+      if (token !== activeRequestToken) return false;
       get().dismiss();
+      return true;
     } catch (err) {
-      if (token !== activeRequestToken) return;
+      if (token !== activeRequestToken) return false;
       set({
         submittingFeedback: false,
         error:
           err instanceof Error ? err.message : "Failed to save reflection feedback",
       });
+      return false;
     }
   },
 
@@ -116,3 +118,13 @@ export const useReflectionStore = create<ReflectionStoreState>((set, get) => ({
     set(INITIAL_STATE);
   },
 }));
+
+export function endSessionWithReflection(
+  endSession: () => Promise<EndedSessionInfo | null>,
+): void {
+  void endSession()
+    .then((info) => {
+      if (info) void useReflectionStore.getState().startReflection(info);
+    })
+    .catch(() => {});
+}

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppSettings, HealthResponse } from "../../types/system";
 import * as systemApi from "../../api/system";
@@ -338,5 +338,91 @@ describe("SettingsDrawer", () => {
     expect(alert.textContent).toContain("Toggle rejected");
     expect(liveReasoning.value).toBe("low");
     expect(urlInput.value).toBe("ht");
+  });
+
+  it("saves advanced llama paths, ctx size, and gpu layers in LlamaSection", async () => {
+    render(<SettingsDrawer />);
+    fireEvent.click(screen.getByRole("button", { name: /^settings$/i }));
+
+    const advToggle = await screen.findByRole("button", {
+      name: /advanced paths & context/i,
+    });
+    expect(advToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(advToggle);
+    expect(advToggle).toHaveAttribute("aria-expanded", "true");
+
+    expect(screen.getByText(/6144 recommended for 4 gb vram/i)).toBeInTheDocument();
+
+    const modelInput = screen.getByLabelText(/model path/i) as HTMLInputElement;
+    const ctxInput = screen.getByLabelText(/context size/i) as HTMLInputElement;
+    const exeInput = screen.getByLabelText(/llama-server executable/i) as HTMLInputElement;
+    const mmprojInput = screen.getByLabelText(/mmproj path/i) as HTMLInputElement;
+    const gpuInput = screen.getByLabelText(/gpu layers/i) as HTMLInputElement;
+
+    expect(exeInput.value).toBe(baseSettings.llama_server_exe);
+    expect(mmprojInput.value).toBe(baseSettings.llama_mmproj_path);
+    expect(gpuInput.value).toBe("99");
+
+    fireEvent.change(modelInput, { target: { value: "C:\\local-ai\\models\\custom.gguf" } });
+    fireEvent.change(ctxInput, { target: { value: "4096" } });
+    expect(systemApi.saveSettings).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /save llama settings/i }));
+    await waitFor(() => expect(systemApi.saveSettings).toHaveBeenCalledTimes(1));
+    const saved = vi.mocked(systemApi.saveSettings).mock.calls[0][0];
+    expect(saved.llama_model_path).toBe("C:\\local-ai\\models\\custom.gguf");
+    expect(saved.llama_ctx_size).toBe(4096);
+  });
+
+  it("shows kokoro readiness hint and remote llm_ctx_size in ProvidersSection", async () => {
+    const missingKokoroHealth = structuredClone(sampleHealth);
+    missingKokoroHealth.tts.kokoro_local = {
+      status: "not_downloaded",
+      detail: "Kokoro ONNX model files missing",
+      install_command: "python scripts/download_kokoro.py",
+    };
+    useSystemStore.setState({ health: missingKokoroHealth, loading: false, error: null });
+
+    render(<SettingsDrawer />);
+    fireEvent.click(screen.getByRole("button", { name: /^settings$/i }));
+    await screen.findByLabelText(/live reasoning/i);
+
+    fireEvent.click(screen.getByRole("button", { name: /kokoro local/i }));
+    await waitFor(() => expect(systemApi.saveSettings).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId("tts-kokoro-badge").textContent).toMatch(/not downloaded/i);
+    expect(screen.getByText(/kokoro onnx model files missing/i)).toBeInTheDocument();
+
+    const llmGroup = screen.getByRole("group", { name: /llm provider/i });
+    fireEvent.click(within(llmGroup).getByRole("button", { name: /openai-compat/i }));
+    await waitFor(() => expect(systemApi.saveSettings).toHaveBeenCalledTimes(2));
+
+    const remoteCtxInput = screen.getByLabelText(/llm context size/i) as HTMLInputElement;
+    expect(remoteCtxInput.value).toBe("16384");
+    fireEvent.change(remoteCtxInput, { target: { value: "32768" } });
+    fireEvent.click(screen.getByRole("button", { name: /save provider keys/i }));
+
+    await waitFor(() => expect(systemApi.saveSettings).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(systemApi.saveSettings).mock.calls[2][0].providers.llm_ctx_size).toBe(32768);
+  });
+
+  it("re-enumerates microphones when Refresh Devices is clicked", async () => {
+    const enumerateMock = vi
+      .fn<() => Promise<MediaDeviceInfo[]>>()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { deviceId: "usb-9", groupId: "g9", kind: "audioinput", label: "Blue Yeti USB", toJSON: () => ({}) },
+      ]);
+    stubMediaDevices(enumerateMock);
+
+    render(<SettingsDrawer />);
+    fireEvent.click(screen.getByRole("button", { name: /^settings$/i }));
+
+    const micSelect = (await screen.findByLabelText(/microphone/i)) as HTMLSelectElement;
+    await waitFor(() => expect(enumerateMock).toHaveBeenCalledTimes(1));
+    expect(micSelect.options.length).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /refresh devices/i }));
+    await waitFor(() => expect(enumerateMock).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("option", { name: "Blue Yeti USB" })).toBeInTheDocument();
   });
 });

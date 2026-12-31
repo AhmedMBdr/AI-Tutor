@@ -26,7 +26,7 @@ export function TutorView() {
           onResume={lifecycle.handleResume}
         />
       )}
-      <ReflectionModal />
+      <ReflectionModal onClose={() => void lifecycle.handleBackToLauncher()} />
     </>
   );
 }

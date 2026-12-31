@@ -4,9 +4,12 @@ import { fetchSettings, saveSettings } from "../../api/system";
 import { useSystemStore } from "../../state/systemStore";
 import type { AppSettings, ProviderSettings } from "../../types/system";
 import { AudioVadSection } from "./AudioVadSection";
+import { LlamaSection, type LlamaDraftField } from "./LlamaSection";
 import { ProvidersSection } from "./ProvidersSection";
-import { VaultAndLlamaSection } from "./VaultAndLlamaSection";
+import { VaultSection } from "./VaultSection";
 import { backdropStyle, drawerStyle, triggerBtnStyle } from "./settingsStyles";
+
+type DraftTopField = "obsidian_vault_path" | LlamaDraftField;
 
 export interface SettingsDrawerProps {
   onSaved?: () => void;
@@ -113,10 +116,7 @@ export function SettingsDrawer({ onSaved }: SettingsDrawerProps): JSX.Element {
     }
   }
 
-  function updateDraftField<K extends "obsidian_vault_path" | "llama_server_url">(
-    key: K,
-    value: AppSettings[K],
-  ) {
+  function updateDraftField<K extends DraftTopField>(key: K, value: AppSettings[K]) {
     draftSeqRef.current += 1;
     const next: DraftPatch = { ...draftRef.current, top: { ...draftRef.current.top, [key]: value } };
     draftRef.current = next;
@@ -211,24 +211,9 @@ export function SettingsDrawer({ onSaved }: SettingsDrawerProps): JSX.Element {
 
               {effectiveSettings && (
                 <>
-                  <VaultAndLlamaSection
-                    settings={effectiveSettings}
-                    health={health}
-                    saving={saving}
-                    onDraftField={updateDraftField}
-                    onImmediateChange={updateImmediate}
-                    onSaveDraft={handleSaveDraft}
-                    onLlamaChanged={() => onSaved?.()}
-                    onError={setError}
-                  />
-                  <ProvidersSection
-                    settings={effectiveSettings}
-                    health={health}
-                    saving={saving}
-                    onDraftProvider={updateDraftProvider}
-                    onImmediateProvider={updateImmediateProvider}
-                    onSaveDraft={handleSaveDraft}
-                  />
+                  <VaultSection settings={effectiveSettings} health={health} saving={saving} onDraftField={updateDraftField} onImmediateChange={updateImmediate} onSaveDraft={handleSaveDraft} />
+                  <LlamaSection settings={effectiveSettings} health={health} saving={saving} onDraftField={updateDraftField} onImmediateChange={updateImmediate} onSaveDraft={handleSaveDraft} onLlamaChanged={() => onSaved?.()} onError={setError} />
+                  <ProvidersSection settings={effectiveSettings} health={health} saving={saving} onDraftProvider={updateDraftProvider} onImmediateProvider={updateImmediateProvider} onSaveDraft={handleSaveDraft} />
                 </>
               )}
 

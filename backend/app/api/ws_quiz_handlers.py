@@ -259,7 +259,7 @@ class QuizWsHandlers:
                 teaching_style_failure=not outcome.passed, hints_used=outcome.hints_used,
                 answering_style_notes=outcome.answering_style_notes, graded_via=outcome.graded_via,
                 format=item.format, source=item.source,
-                exam_slug=active.exam_slug, exam_question_id=item.exam_question_id,
+                exam_slug=item.source_exam_slug or active.exam_slug, exam_question_id=item.exam_question_id,
             )
             await self._safe_send({
                 "type": "QUIZ_RESULT", "turn_seq": turn_seq, **outcome.model_dump(mode="json"),
@@ -370,6 +370,6 @@ class QuizWsHandlers:
         self.orchestrator.log_quiz_event(
             "quiz_hint", objective_number=active.objective_number, item_id=current.item_id,
             hints_used=hints_used, source=source, transcript=cleaned, format=current.format,
-            exam_slug=active.exam_slug, exam_question_id=current.exam_question_id,
+            exam_slug=current.source_exam_slug or active.exam_slug, exam_question_id=current.exam_question_id,
         )
         return False
